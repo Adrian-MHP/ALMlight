@@ -131,6 +131,7 @@
   "Invalid username or password": "Benutzername oder Passwort ungültig",
   "Invalid webhook signature": "Ungültige Webhook-Signatur",
   "Invalid {} values": "Ungültige {1}-Werte",
+  "Item '{}' is not a test run": "Objekt „{1}“ ist kein Testlauf",
   "Item '{}' not found in project {}": "Objekt „{1}“ im Projekt {2} nicht gefunden",
   "Items not found: {}": "Objekte nicht gefunden: {1}",
   "Items of type '{}' have no workflow": "Objekte vom Typ „{1}“ haben keinen Workflow",

@@ -81,7 +81,7 @@ release of those products.
 | Test runs pinned to versions | Polarion test runs | ● | Re-test detection when a case changes |
 | Step-by-step execution with actual results | Polarion execution view | ● | Result derived from the steps |
 | Defect from a failed step | Polarion "create defect" | ● | Quotes step, expected, actual; linked and referenced |
-| CI results (JUnit) | Polarion importers | ● | |
+| CI results (JUnit) | Polarion importers | ● | Import creates a run; a run can be exported again as JUnit XML (round-trips) |
 | Test run templates, parametrised iterations | Polarion | ○ | |
 
 ## 13.6 Risk management

@@ -38,7 +38,7 @@ resolution per field, new branch items created in the source, lifecycle rules en
 **Variants**: feature model (mandatory/optional, alternative/or groups), requires/excludes, variants with validation,
 applicability expressions on items and links, configurator (150% → 100%)
 
-**Verification**: test runs and records pinned to versions, JUnit XML import from CI, verification status with
+**Verification**: test runs and records pinned to versions, JUnit XML import from CI and export of a run (round-trips), verification status with
 re-test detection, maturity per element (specified / realised / verified / validated)
 
 **Integration & exchange**: REST API with OpenAPI docs, personal API tokens, GitHub and Azure DevOps inbound

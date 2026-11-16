@@ -54,6 +54,51 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 Results are matched to test cases by the field *Automation ID* (`classname.name` or `name`) or by an item key in the
 test name (`test_TC-12_range`). The run is created, filled and completed automatically.
 
+The counterpart exports a test run as JUnit XML (*Verification → Test runs → download icon*); any project member
+may read it, like the run's records:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -o TR-1-junit.xml $ALM/projects/DEMO/test-runs/TR-1/export-junit
+```
+
+Test cases with an *Automation ID* are written as `classname` = everything before the last dot and `name` = the rest
+(an ID without a dot, with a dot at either end, or with blanks next to the dot becomes `name` alone); test cases
+without one as `classname` = project
+key and `name` = `<item key> <title>`. The export checks every name against the import's own matching rule: whenever
+the Automation ID would not lead back to exactly that test case (another live test case shares it or owns its last
+segment, the test case was deleted or is no longer a test case type, …) it uses the key form, and for a deleted
+test case that form deliberately matches nothing, so a re-import reports it as unmatched and never files its result on
+a different test case. Importing the file again therefore finds every live test case. Blanks
+around `classname` and `name` are ignored when matching. An Automation ID that two test cases share is ambiguous: it
+matches neither, and a result carrying it is never moved to a test case with a shorter id (`pkg.test_x` does not
+fall back to `test_x`); it goes by the item key in the name, otherwise it is reported as `unmatched`. The response
+lists the ambiguous ids under `ambiguous` that the uploaded file used and that left a result unmatched. `unmatched` entries are cut at 200 characters
+and the list at 1000 entries (`unmatched_total` gives the real number). Results map as follows, and each row comes back as the same result on import:
+
+| Result | JUnit element | Counted in |
+|---|---|---|
+| passed | plain `<testcase>` | tests |
+| failed | `<failure message="comment">` | failures |
+| skipped | `<skipped message="comment">` | skipped |
+| blocked | `<error type="blocked" message="comment">` | errors |
+| not run | `<skipped type="not_run" message="not run"/>` | skipped |
+
+The `message` attribute is omitted when there is no comment. On import a plain `<error>` from another tool is a
+failure and a plain `<skipped>` is *skipped*; failure, error and skipped messages become the comment and are capped at
+2000 characters (so longer comments are truncated on a round trip, and control characters, which XML cannot carry, are
+dropped on export). Only `type="not_run"` yields a record without a verdict (no execution time, user or duration),
+which never replaces an earlier result in the verification status; a run that contains such records stays in its
+initial state (no automatic workflow step). A test case without a recorded duration is written without `time`, and a
+case without `time` is imported with an unknown duration. If several cases map to one test case the most severe result is kept (failed, blocked,
+skipped, passed, not run). Step results, defects and the executing user are not part of the file.
+
+The suite carries run key, build, environment and variant as `<properties>`. On import `build` and `environment` are
+taken from the `<properties>` of any file, `variant` only from files exported by this application (they carry the
+`run` property) and only if it is the key of a variant in this project; a property is used only if the project's test
+run type has that field and the value is valid and at most 200 characters, and is otherwise ignored. Form fields always win (the import form in the UI leaves *Environment* empty by default, so a file's value is used
+unless one is typed in), and the run key is not adopted. The default title is `CI run <build>`
+with the build from the form or the file.
+
 ## 9.4 GitHub
 
 *Settings → Integrations → GitHub* (manager): enable → copy endpoint and secret (shown once).
@@ -97,7 +142,7 @@ attempts. Deliveries are logged per webhook.
 | ReqIF 1.x | import with mapping (dry run by default, `.reqif` / `.reqifz`) | `POST /projects/{k}/import-reqif` |
 | Word / PDF | export of a document, live or from a baseline (`?baseline=<id>&fields=&links=`); Word in a customer template (`&template=<id>`) | `/projects/{k}/items/{key}/export.docx`, `/export.pdf` |
 | BOM | multi-level bill of materials as CSV/Excel (`?effective=YYYY-MM-DD`) | `/projects/{k}/items/{key}/bom.csv`, `/bom.xlsx` |
-| JUnit XML | import | `POST /projects/{k}/test-runs/import-junit` |
+| JUnit XML | import (creates a run), export of a test run | `POST /projects/{k}/test-runs/import-junit`, `GET /projects/{k}/test-runs/{run}/export-junit` |
 
 ## 9.8 Reports and KPIs
 

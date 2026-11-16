@@ -4,6 +4,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -122,7 +123,18 @@ def import_junit(project_key: str, file: UploadFile = File(...), title: str | No
                                   variant=variant)
     db.commit()
     return {"run": result["run"].key, "state": result["run"].state, "matched": result["matched"],
-            "unmatched": result["unmatched"], "summary": result["summary"]}
+            "unmatched": result["unmatched"], "summary": result["summary"],
+            "ambiguous": result["ambiguous"], "unmatched_total": result["unmatched_total"]}
+
+
+@router.get("/test-runs/{run_key}/export-junit", summary="Export a test run as JUnit XML")
+def export_junit(project_key: str, run_key: str, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> Response:
+    project = get_project(db, project_key, user)
+    run = items_svc.get_item(db, project, run_key)
+    content = service.export_junit(db, project, run)
+    return Response(content, media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{run.key}-junit.xml"'})
 
 
 @router.get("/items/{item_key}/verification")

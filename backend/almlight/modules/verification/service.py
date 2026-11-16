@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 import uuid
 from collections import defaultdict, deque
+from datetime import UTC
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from defusedxml import ElementTree as SafeET
 from sqlalchemy import select
@@ -25,6 +27,7 @@ from almlight.core.errors import Conflict, NotFound, ValidationFailed
 from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
+from almlight.modules.items.fields import normalize_fields
 from almlight.modules.items.lifecycle import ensure_editable, state_def
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
@@ -176,6 +179,125 @@ def raise_defect(db: Session, project: Project, actor: User, run: Item, record_i
 # --- CI import ------------------------------------------------------------------------------
 
 _KEY_IN_NAME = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{0,7}-\d+)(?![0-9])")
+# When several JUnit cases map to one test case the most severe one wins ("not run" carries no verdict at all);
+# for equal results the first one is kept.
+_SEVERITY = {"not_run": 0, "passed": 1, "skipped": 2, "blocked": 3, "failed": 4}
+_MAX_MESSAGE = 2000  # imported failure / skip messages: protects against huge foreign stack traces
+_MAX_DURATION_MS = 2**31 - 1  # test_records.duration_ms is a 32-bit integer
+_MAX_PROPERTY = 200  # longer property values are not adopted (never truncated)
+_MAX_UNMATCHED = 1000  # entries returned to the caller (the audit entry keeps 200)
+_MAX_NAME = 200  # characters of one reported unmatched / ambiguous entry
+
+
+def _suite_properties(root: Any) -> dict[str, str]:
+    """``<property>`` values of ``<testsuites>`` and its first ``<testsuite>`` (the latter wins)."""
+    suite = root if root.tag == "testsuite" else root.find("testsuite")
+    found: dict[str, str] = {}
+    for node in (root, suite):
+        if node is None:
+            continue
+        for prop in node.findall("properties/property"):
+            value = (prop.get("value") if prop.get("value") is not None else prop.text) or ""
+            if prop.get("name") and value.strip():
+                found[prop.get("name")] = value.strip()
+    return found
+
+
+def _is_variant(db: Session, project: Project, key: str) -> bool:
+    from almlight.modules.variants.service import _types_with_field  # local: variants is a sibling module
+
+    types = _types_with_field(project, "selection")
+    return bool(types) and db.execute(
+        select(Item.id).where(Item.project_id == project.id, Item.key == key, Item.type_key.in_(types),
+                              Item.deleted_at.is_(None)).limit(1)).first() is not None
+
+
+def _adopted_properties(db: Session, project: Project, root: Any) -> dict[str, str]:
+    """Run fields taken from the file's ``<properties>``, never anything that could fail the import.
+
+    Only fields that the test run type defines and whose value validates are adopted. ``variant`` is adopted only from
+    files exported by this application (they carry the ``run`` property) and only if it is the key of a variant of
+    this project: a foreign CI file's "variant" is not a variant key and would hide the run from the variant views.
+    """
+    props = _suite_properties(root)
+    run_type = project.model.item_type(project.model.semantics.test_run_type)
+    out: dict[str, str] = {}
+    for key in ("build", "environment", "variant"):
+        if key not in props or run_type is None or run_type.field(key) is None:
+            continue
+        if len(props[key]) > _MAX_PROPERTY:
+            continue
+        if key == "variant" and ("run" not in props or not _is_variant(db, project, props[key])):
+            continue
+        try:
+            normalize_fields(db, [run_type.field(key)], {key: props[key]})
+        except ValidationFailed:
+            continue
+        out[key] = props[key]
+    return out
+
+
+class _CaseIndex:
+    """How a JUnit ``classname`` / ``name`` pair is resolved to a test case — the one rule shared by import and export.
+
+    Built from the live test cases of the project's test case types. Automation ids are kept as stored (exact tier)
+    and without surrounding blanks (stripped tier; every write path strips, only the archive restore can store a padded
+    id). An id used twice within a tier is ambiguous and matches nothing. Resolution order: ``classname.name``
+    (an ambiguous qualified id never falls back to the bare name), then ``name``, then the first item key found in
+    ``name`` or else in ``classname``. Attribute values are compared without surrounding blanks.
+    """
+
+    def __init__(self, tcs: list[Item]) -> None:
+        self.exact: dict[str, Item] = {}
+        self.stripped: dict[str, Item] = {}
+        self.dup_exact: set[str] = set()
+        self.dup_stripped: set[str] = set()
+        for tc in tcs:
+            raw = str(tc.fields.get("automation_id") or "")
+            auto = raw.strip()
+            if not auto:
+                continue
+            if raw == auto:
+                if auto in self.exact:
+                    self.dup_exact.add(auto)
+                self.exact[auto] = tc
+            if auto in self.stripped:
+                self.dup_stripped.add(auto)
+            self.stripped[auto] = tc
+        self.by_key = {tc.key: tc for tc in tcs}
+
+    @classmethod
+    def load(cls, db: Session, project: Project) -> _CaseIndex:
+        types = project.model.semantics.test_case_types
+        tcs = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key.in_(types),
+                                            Item.deleted_at.is_(None))).scalars().all()
+        return cls(list(tcs))
+
+    def _lookup(self, candidate: str) -> tuple[Item | None, bool]:
+        """The test case with this automation id (an exact match beats a stripped one); True if it is ambiguous."""
+        for table, dups in ((self.exact, self.dup_exact), (self.stripped, self.dup_stripped)):
+            if candidate in dups:
+                return None, True
+            if candidate in table:
+                return table[candidate], False
+        return None, False
+
+    def resolve(self, classname: str | None, name: str | None) -> tuple[Item | None, str | None]:
+        """``(test case, None)``, or ``(None, ambiguous id)`` / ``(None, None)`` if nothing matches."""
+        name, classname = (name or "").strip(), (classname or "").strip()
+        qualified = f"{classname}.{name}" if classname else None
+        amb_id = None
+        tc = None
+        if qualified:
+            tc, ambiguous_hit = self._lookup(qualified)
+            amb_id = qualified if ambiguous_hit else None
+        if tc is None and amb_id is None:
+            tc, ambiguous_hit = self._lookup(name)
+            amb_id = name if ambiguous_hit else None
+        if tc is None:
+            m = _KEY_IN_NAME.search(name) or _KEY_IN_NAME.search(classname)  # the first key only, never a later one
+            tc = self.by_key.get(m.group(1)) if m else None
+        return (tc, None) if tc is not None else (None, amb_id)
 
 
 def import_junit(
@@ -184,8 +306,19 @@ def import_junit(
 ) -> dict[str, Any]:
     """Create a test run from JUnit XML (the de-facto CI result format).
 
-    Test cases are matched by their ``automation_id`` field (``classname.name`` or ``name``) or by
-    an item key contained in the test name, e.g. ``test_TC-12_pressure_range``.
+    Test cases are matched by their ``automation_id`` field (``classname.name`` or ``name``, compared without
+    surrounding blanks) or by an item key contained in the test name, e.g. ``test_TC-12_pressure_range``.
+
+    Attribute values are compared without surrounding blanks. An automation id used by several test cases is
+    ambiguous and ignored for matching: such a result goes to the key in the name, or ends up unmatched (it never
+    falls back to a shorter id). A case without ``time`` has an unknown duration (None).
+
+    ``build``, ``environment`` and ``variant`` default to the suite's ``<properties>`` where the run type has the
+    field and the value is valid (see :func:`_adopted_properties`); explicit arguments win.
+    Result mapping: ``<failure>`` / plain ``<error>`` -> failed, ``<error type="blocked">`` -> blocked,
+    ``<skipped type="not_run">`` -> a not-run record (no verdict, like a case that was added but not executed),
+    other ``<skipped>`` -> skipped (its message is the comment), otherwise passed. Messages are capped at 2000
+    characters. Several cases for one test case: failed > blocked > skipped > passed > not run.
     """
     try:
         root = SafeET.fromstring(xml)
@@ -197,12 +330,11 @@ def import_junit(
     sem = project.model.semantics
     if not sem.test_run_type or project.model.item_type(sem.test_run_type) is None:
         raise ValidationFailed("This project has no test run item type")
-    tcs = db.execute(
-        select(Item).where(Item.project_id == project.id, Item.type_key.in_(sem.test_case_types),
-                           Item.deleted_at.is_(None))
-    ).scalars().all()
-    by_auto = {str(tc.fields.get("automation_id")): tc for tc in tcs if tc.fields.get("automation_id")}
-    by_key = {tc.key: tc for tc in tcs}
+    adopted = _adopted_properties(db, project, root)
+    environment = environment or adopted.get("environment")
+    variant = variant or adopted.get("variant")
+    build = build or adopted.get("build")
+    index = _CaseIndex.load(db, project)
 
     run = items_svc.create_item(
         db, project, actor, type_key=sem.test_run_type,
@@ -212,46 +344,171 @@ def import_junit(
     )
     matched: dict[uuid.UUID, tuple[Item, str, int | None, str | None]] = {}
     unmatched: list[str] = []
+    hit_ambiguous: set[str] = set()
     for case in cases:
-        name = case.get("name", "")
-        classname = case.get("classname", "")
-        tc = by_auto.get(f"{classname}.{name}") or by_auto.get(name)
+        name = (case.get("name") or "").strip()
+        classname = (case.get("classname") or "").strip()
+        qualified = f"{classname}.{name}" if classname else None
+        tc, amb_id = index.resolve(classname, name)
         if tc is None:
-            m = _KEY_IN_NAME.search(name) or _KEY_IN_NAME.search(classname)
-            tc = by_key.get(m.group(1)) if m else None
-        if tc is None:
-            unmatched.append(f"{classname}.{name}" if classname else name)
+            if amb_id:  # reported only if the key in the name did not rescue the case
+                hit_ambiguous.add(amb_id)
+            unmatched.append((qualified or name)[:_MAX_NAME])
             continue
-        if case.find("failure") is not None or case.find("error") is not None:
-            result = "failed"
-            node = case.find("failure") if case.find("failure") is not None else case.find("error")
-            message = (node.get("message") or (node.text or "")).strip()[:2000] or None
-        elif case.find("skipped") is not None:
-            result, message = "skipped", None
+        failure, error, skip = case.find("failure"), case.find("error"), case.find("skipped")
+        message: str | None = None
+        if failure is not None or error is not None:
+            node = failure if failure is not None else error
+            result = "blocked" if failure is None and error.get("type") == "blocked" else "failed"
+            message = (node.get("message") or (node.text or "")).strip()[:_MAX_MESSAGE] or None
+        elif skip is not None:
+            result = "not_run" if skip.get("type") == "not_run" else "skipped"
+            if result == "skipped":
+                message = (skip.get("message") or (skip.text or "")).strip()[:_MAX_MESSAGE] or None
         else:
-            result, message = "passed", None
+            result = "passed"
         try:
-            duration = int(float(case.get("time", "0")) * 1000)
-        except ValueError:
+            duration = None if result == "not_run" else round(float(case.get("time")) * 1000)
+        except (ValueError, OverflowError, TypeError):  # TypeError: no time attribute = unknown duration
+            duration = None
+        if duration is not None and not 0 <= duration <= _MAX_DURATION_MS:
             duration = None
         prev = matched.get(tc.id)
-        # Several JUnit cases may map to one test case: any failure wins.
-        if prev is None or (prev[1] == "passed" and result != "passed"):
+        if prev is None or _SEVERITY[result] > _SEVERITY[prev[1]]:
             matched[tc.id] = (tc, result, duration, message)
     now = utcnow()
     for tc, result, duration, message in matched.values():
+        executed = result != "not_run"  # a not-run record is exactly what add_test_cases creates
         db.add(TestRecord(run_id=run.id, test_case_id=tc.id, test_case_version_no=tc.version_no,
                           test_case_revision=tc.revision, result=result, comment=message, duration_ms=duration,
-                          executed_by=actor.id if actor else None, executed_at=now))
+                          executed_by=actor.id if actor and executed else None, executed_at=now if executed else None))
     db.flush()
-    _auto_close(db, project, actor, run)
+    if not any(r == "not_run" for _, r, _, _ in matched.values()):
+        _auto_close(db, project, actor, run)  # a run with unexecuted records is not finished: leave it as it is
     summary = defaultdict(int)
     for _, result, _, _ in matched.values():
         summary[result] += 1
     audit.record(db, actor=actor, action="testrun.imported", entity_type="item", entity_id=run.id,
                  project_id=project.id, summary=f"Imported {len(matched)} result(s) into {run.key}",
-                 details={"summary": dict(summary), "unmatched": unmatched[:200]}, related_ids=[run.id])
-    return {"run": run, "matched": len(matched), "unmatched": unmatched, "summary": dict(summary)}
+                 details={"summary": dict(summary), "unmatched": unmatched[:200],
+                          "unmatched_total": len(unmatched),
+                          "ambiguous_automation_ids": sorted(a[:_MAX_NAME] for a in hit_ambiguous)[:200]},
+                 related_ids=[run.id])
+    return {"run": run, "matched": len(matched), "unmatched": unmatched[:_MAX_UNMATCHED],
+            "unmatched_total": len(unmatched), "summary": dict(summary),
+            "ambiguous": sorted(a[:_MAX_NAME] for a in hit_ambiguous)[:200]}
+
+
+_XML_ILLEGAL = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml_text(value: Any) -> str:
+    """User text for an XML attribute: characters that are illegal in XML 1.0 (control characters) are dropped."""
+    return _XML_ILLEGAL.sub("", str(value))
+
+
+def _junit_candidates(project: Project, tc: Item) -> list[dict[str, str]]:
+    """``classname``/``name`` attributes for a test case, best first; :func:`export_junit` takes the first that
+    :class:`_CaseIndex` resolves back to this very test case.
+
+    * ``automation_id`` ``a.b.c`` -> classname ``a.b``, name ``c`` (only where import's strip and join give the id back)
+    * any other ``automation_id`` (no dot, a dot at either end, blanks next to the dot) -> name = the id alone
+    * the key form: classname = project key, name ``<KEY> <title>`` — import finds the item key in the name
+    * the bare key as name, for titles that would confuse the key search
+    """
+    out: list[dict[str, str]] = []
+    auto = str(tc.fields.get("automation_id") or "").strip()
+    if auto:
+        head, dot, tail = auto.rpartition(".")
+        if dot and head and tail and head == head.strip() and tail == tail.strip():
+            out.append({"classname": head, "name": tail})
+        else:
+            out.append({"name": auto})
+    out.append({"classname": project.key, "name": f"{tc.key} {tc.title}"})
+    out.append({"classname": project.key, "name": tc.key})
+    return out
+
+
+def _junit_names(index: _CaseIndex, project: Project, tc: Item) -> dict[str, str]:
+    """The attributes that make :func:`import_junit` file the result on exactly ``tc`` — or, where that is impossible
+    (deleted case, a type that is no longer a test case type, a shared id, a title with another key), on no test case at
+    all (then a keyless placeholder name, verified against the index). A result is never attributed to a different
+    test case."""
+    fallback = None
+    for cand in _junit_candidates(project, tc):
+        attrs = {k: _xml_text(v) for k, v in cand.items()}  # what the importer will actually read
+        found, _ = index.resolve(attrs.get("classname"), attrs["name"])
+        if found is not None and found.id == tc.id:
+            return attrs
+        if found is None and fallback is None:
+            fallback = attrs
+    if fallback:
+        return fallback
+    # Last resort: a keyless name that is no automation id. No classname (it would be searched for keys as well); every
+    # candidate is verified through the index, and the loop ends because each rejected name is a distinct existing id.
+    n = 0
+    while True:
+        attrs = {"name": f"unmatched result {n}"}
+        if index.resolve(None, attrs["name"])[0] is None:
+            return attrs
+        n += 1
+
+
+def export_junit(db: Session, project: Project, run: Item) -> bytes:
+    """Serialise a test run as JUnit XML (UTF-8, with XML declaration) — the counterpart of :func:`import_junit`.
+
+    Result mapping (JUnit has only passed / failed / error / skipped, so ``type`` marks what it cannot express):
+
+    ========== ===================================================================================
+    passed     ``<testcase>`` without child
+    failed     ``<failure message="<comment>"/>`` (no message when there is no comment)
+    skipped    ``<skipped/>`` (``message`` = comment, if any)
+    blocked    ``<error type="blocked" message="<comment>"/>`` (no message without comment), counted in ``errors``
+    not_run    ``<skipped type="not_run" message="not run"/>`` (also any other result value not listed above)
+    ========== ===================================================================================
+
+    :func:`import_junit` reads every one of these back to the same result and comment (comments are capped at 2000
+    characters on import, and control characters are dropped on export); foreign tools' plain ``<error>`` is
+    ``failed`` and plain ``<skipped>`` is ``skipped``. Not carried: step results, defects, who executed when.
+    All user text goes through ElementTree (escaped).
+    """
+    sem = project.model.semantics
+    if run.type_key != sem.test_run_type:
+        raise NotFound(f"Item '{run.key}' is not a test run")
+    rows = records_of(db, run)
+    failures = sum(1 for r, _ in rows if r.result == "failed")
+    errors = sum(1 for r, _ in rows if r.result == "blocked")
+    skipped = len(rows) - failures - errors - sum(1 for r, _ in rows if r.result == "passed")
+    total_ms = sum(r.duration_ms or 0 for r, _ in rows)  # unknown durations count as nothing
+    stamps = [r.executed_at for r, _ in rows if r.executed_at]
+    started = (min(stamps) if stamps else run.created_at).astimezone(UTC)
+    suite_name = _xml_text(f"{run.key} {run.title}")
+    counts = {"tests": str(len(rows)), "failures": str(failures), "errors": str(errors), "skipped": str(skipped),
+              "time": f"{total_ms / 1000:.3f}"}
+    root = ET.Element("testsuites", {"name": suite_name, **counts})
+    suite = ET.SubElement(root, "testsuite", {"name": suite_name, **counts,
+                                              "timestamp": started.strftime("%Y-%m-%dT%H:%M:%S")})
+    props = {"run": run.key, **{k: run.fields.get(k) for k in ("build", "environment", "variant")}}
+    holder = ET.SubElement(suite, "properties")
+    for name, value in props.items():
+        if value:
+            ET.SubElement(holder, "property", {"name": name, "value": _xml_text(value)})
+    index = _CaseIndex.load(db, project)
+    for record, tc in rows:
+        attrs = _junit_names(index, project, tc)
+        if record.duration_ms is not None:  # unknown stays unknown: no time attribute
+            attrs["time"] = f"{record.duration_ms / 1000:.3f}"
+        case = ET.SubElement(suite, "testcase", attrs)
+        comment = _xml_text(record.comment or "").strip()
+        if record.result == "failed":
+            ET.SubElement(case, "failure", {"message": comment} if comment else {})
+        elif record.result == "skipped":
+            ET.SubElement(case, "skipped", {"message": comment} if comment else {})
+        elif record.result == "blocked":
+            ET.SubElement(case, "error", {"type": "blocked", **({"message": comment} if comment else {})})
+        elif record.result != "passed":
+            ET.SubElement(case, "skipped", {"type": "not_run", "message": "not run"})
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def _auto_close(db: Session, project: Project, actor: User | None, run: Item) -> None:

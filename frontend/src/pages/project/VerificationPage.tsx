@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Alert, Badge, Button, Card, FileInput, Group, Select, SimpleGrid, Stack, Table, Tabs, Text, TextInput } from "@mantine/core";
-import { IconPlus, IconUpload } from "@tabler/icons-react";
+import { ActionIcon, Alert, Badge, Button, Card, FileInput, Group, Select, SimpleGrid, Stack, Table, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
+import { IconDownload, IconPlus, IconUpload } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
-import { api } from "@/api/client";
+import { api, downloadUrl } from "@/api/client";
 import { useFeatureModel, useItems, useMaturity, useProjectMutation } from "@/api/hooks";
 import { ItemLink, MaturityDot, StateBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
@@ -40,7 +40,7 @@ function Runs({ runType }: { runType: string }) {
       {can("contributor") && <Button leftSection={<IconPlus size={16} />} mb="md" onClick={() => setCreating(true)}>{tx("New test run")}</Button>}
       <Card withBorder padding={0}>
         <Table>
-          <Table.Thead><Table.Tr><Table.Th>{tx("Run")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th>{tx("Build")}</Table.Th><Table.Th>{tx("Variant")}</Table.Th><Table.Th>{tx("Updated")}</Table.Th></Table.Tr></Table.Thead>
+          <Table.Thead><Table.Tr><Table.Th>{tx("Run")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th>{tx("Build")}</Table.Th><Table.Th>{tx("Variant")}</Table.Th><Table.Th>{tx("Updated")}</Table.Th><Table.Th /></Table.Tr></Table.Thead>
           <Table.Tbody>
             {data?.items.map((r) => (
               <Table.Tr key={r.id}>
@@ -49,6 +49,12 @@ function Runs({ runType }: { runType: string }) {
                 <Table.Td><Text size="sm">{(r.fields.build as string) ?? "–"}</Text></Table.Td>
                 <Table.Td><Text size="sm">{(r.fields.variant as string) ?? "–"}</Text></Table.Td>
                 <Table.Td><Text size="xs" c="dimmed">{fmtRelative(r.updated_at)}</Text></Table.Td>
+                <Table.Td ta="right">
+                  <Tooltip label={tx("Export JUnit XML")}>
+                    <ActionIcon variant="subtle" component="a" href={downloadUrl(`/projects/${key}/test-runs/${r.key}/export-junit`)}
+                      data-testid="export-junit" aria-label={tx("Export JUnit XML")}><IconDownload size={18} /></ActionIcon>
+                  </Tooltip>
+                </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
@@ -108,16 +114,16 @@ function CiImport() {
   const navigate = useNavigate();
   const [file, setFile] = useState<File | null>(null);
   const [build, setBuild] = useState("");
-  const [environment, setEnvironment] = useState("CI");
+  const [environment, setEnvironment] = useState("");
   const [variant, setVariant] = useState("");
-  const [result, setResult] = useState<{ run: string; matched: number; unmatched: string[]; summary: Record<string, number> } | null>(null);
+  const [result, setResult] = useState<{ run: string; matched: number; unmatched: string[]; unmatched_total?: number; ambiguous?: string[]; summary: Record<string, number> } | null>(null);
   const upload = useProjectMutation(key, () => {
     const form = new FormData();
     form.append("file", file!);
     if (build) form.append("build", build);
     if (environment) form.append("environment", environment);
     if (variant) form.append("variant", variant);
-    return api.upload<{ run: string; matched: number; unmatched: string[]; summary: Record<string, number> }>(`/projects/${key}/test-runs/import-junit`, form);
+    return api.upload<{ run: string; matched: number; unmatched: string[]; unmatched_total?: number; ambiguous?: string[]; summary: Record<string, number> }>(`/projects/${key}/test-runs/import-junit`, form);
   }, { success: (r) => tx("Created {run}", { run: r.run }), onSuccess: (r) => setResult(r) });
   if (!can("contributor")) return <Text c="dimmed">{tx("Contributors can import CI results.")}</Text>;
   return (
@@ -129,14 +135,15 @@ function CiImport() {
         <FileInput label={tx("JUnit XML")} accept=".xml" value={file} onChange={setFile} leftSection={<IconUpload size={16} />} />
         <Group grow>
           <TextInput label={tx("Build / sample")} value={build} onChange={(e) => setBuild(e.currentTarget.value)} />
-          <TextInput label={tx("Environment")} value={environment} onChange={(e) => setEnvironment(e.currentTarget.value)} />
+          <TextInput label={tx("Environment")} value={environment} onChange={(e) => setEnvironment(e.currentTarget.value)} placeholder="CI" description={tx("Empty: taken from the file")} />
           <TextInput label={tx("Variant key")} value={variant} onChange={(e) => setVariant(e.currentTarget.value)} placeholder={tx("VAR-1")} />
         </Group>
         <Group><Button onClick={() => upload.mutate(undefined)} disabled={!file} loading={upload.isPending}>{tx("Import")}</Button></Group>
         {result && (
-          <Alert color={result.summary.failed ? "orange" : "green"} title={tx("Test run {run}: {matched} result(s) imported", { run: result.run, matched: result.matched })}>
+          <Alert color={result.summary.failed || result.summary.blocked ? "orange" : "green"} title={tx("Test run {run}: {matched} result(s) imported", { run: result.run, matched: result.matched })}>
             <Group gap={6} mb={4}>{Object.entries(result.summary).map(([k, v]) => <Badge key={k}>{k}: {v}</Badge>)}</Group>
-            {result.unmatched.length > 0 && <Text size="xs">{tx("Unmatched tests: {unmatched}{v}", { unmatched: result.unmatched.slice(0, 10).join(", "), v: result.unmatched.length > 10 ? " …" : "" })}</Text>}
+            {result.unmatched.length > 0 && <Text size="xs">{tx("Unmatched tests: {unmatched}{v}", { unmatched: result.unmatched.slice(0, 10).join(", "), v: (result.unmatched_total ?? result.unmatched.length) > 10 ? " …" : "" })}</Text>}
+            {!!result.ambiguous?.length && <Text size="xs">{tx("Ambiguous automation IDs (used by several test cases, not matched): {ids}", { ids: result.ambiguous.slice(0, 10).join(", ") })}</Text>}
             <Button size="xs" variant="light" mt="xs" onClick={() => navigate(`/p/${key}/items/${result.run}?tab=records`)}>{tx("Open run")}</Button>
           </Alert>
         )}

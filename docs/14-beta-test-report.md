@@ -368,7 +368,29 @@ canvas may not reach another project's link, an edge without a link, the exports
 diagram in the project, the assistant's view of a canvas, and the demo's three diagrams including their
 layering), 60 browser E2E tests (unchanged, all green against a freshly built stack).
 
-## 14.12 Known limitations
+## 14.12 Round 10 — JUnit XML export of a test run (0.10.2)
+
+**Method**: a test run can now be downloaded as JUnit XML, so results travel to and from CI and other tools in the
+format they already read. The test of such a feature is the round trip: every export is imported again into the same
+project and must yield the same verdicts on the same test cases. Writing that test made the existing import the
+subject of the review, and it was hardened where an exported file would otherwise not have come back unchanged.
+
+- Export and import share one rule for matching a test name to a test case, and the export checks every name it
+  writes against that rule; where an Automation ID would not lead back to exactly that test case it writes the item
+  key instead (for a deleted test case deliberately a name that matches nothing).
+- *blocked* and *not run* have their own encoding (`<error type="blocked">`, `<skipped type="not_run">`), so they are
+  no longer read back as failed or skipped; an unknown duration is omitted instead of written as zero.
+- Build, environment and variant are written as `<properties>` and adopted on import when valid; the import form's
+  environment field is empty by default so that the file's value is used unless one is typed in.
+- Automation IDs shared by several test cases are reported as `ambiguous` instead of silently picking one, and the
+  list of unmatched names is capped (`unmatched_total` gives the real number).
+
+**Automated tests at the end of round 10**: 262 backend tests (new: the round trip for every result, names with
+blanks, dots and shared IDs, deleted test cases, properties and their validation, ambiguous and capped lists,
+the negative and edge cases of the export, a test case that was deleted or changed its type), 61
+browser E2E tests (new: downloading a run from the table).
+
+## 14.13 Known limitations
 
 - Live editing sessions and live updates run in one application process (single app container).
 - Two interface languages (English, German); request-validation details from the API framework stay English.

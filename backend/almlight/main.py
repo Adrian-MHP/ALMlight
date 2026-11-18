@@ -28,6 +28,7 @@ from almlight.modules.doc_collections.router import router as collections_router
 from almlight.modules.doctemplates.router import router as doctemplates_router
 from almlight.modules.documents.router import router as documents_router
 from almlight.modules.files.router import router as files_router
+from almlight.modules.functional.router import router as functional_router
 from almlight.modules.identity.oidc import router as oidc_router
 from almlight.modules.identity.router import router as identity_router
 from almlight.modules.identity.service import ensure_bootstrap_admin
@@ -88,6 +89,9 @@ async def lifespan(app: FastAPI):
 
             seed_demo(db)
             ensure_firmware_repository(db)  # the repository below /data may be gone after a restart
+            from almlight.seed.climate import seed_climate
+
+            seed_climate(db)  # a second, fictional project for the function-oriented template (key NIM)
     recovered = recover_drafts()
     if recovered:
         log.warning("Saved %d live editing session(s) interrupted by the last shutdown", recovered)
@@ -140,7 +144,7 @@ def create_app() -> FastAPI:
               reports_router, documents_router, collections_router, images_router, collab.router, live_router,
               risks_router, bom_router, planning_router, notifications_router, queries_router, files_router,
               doctemplates_router, boards_router, worklog_router, vcs_router,
-              connectors_router, assistant_router, diagrams_router):
+              connectors_router, assistant_router, diagrams_router, functional_router):
         app.include_router(r, prefix=API_PREFIX)
     collab.install()
 

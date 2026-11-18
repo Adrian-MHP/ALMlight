@@ -17,6 +17,64 @@ from almlight.modules.projects.metamodel import FieldDef, eval_formula
 MAX_STRING = 2000
 MAX_TEXT = 200_000
 MAX_STEPS = 300
+MAX_PAIRS = 50
+MAX_VALUE = 200
+_KV_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def keyvalue_pairs(value: Any) -> list[dict[str, str]]:
+    """The ordered ``[{"key", "value"}]`` list of a ``keyvalue`` field value, validated.
+
+    Accepts that list, a ``{key: value}`` object, or the text ``key=value; key=value`` (what the Excel / CSV export
+    writes). Keys start with a letter and are unique (case-sensitive); at most 50 pairs; values are text of at most 200
+    characters without control characters or ';'.
+    """
+    if isinstance(value, str):
+        pairs: list[Any] = []
+        for part in value.split(";"):
+            if part.strip():
+                k, eq, v = part.partition("=")
+                if not eq:
+                    raise ValueError(f"'{part.strip()[:40]}' is not written key=value")
+                pairs.append({"key": k.strip(), "value": v.strip()})
+        value = pairs
+    elif isinstance(value, dict):
+        value = [{"key": k, "value": v} for k, v in value.items()]
+    if not isinstance(value, list):
+        raise ValueError("must be a list of key/value pairs")
+    if len(value) > MAX_PAIRS:
+        raise ValueError(f"may have at most {MAX_PAIRS} pairs")
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for pair in value:
+        if not isinstance(pair, dict) or set(pair) - {"key", "value"} or "key" not in pair:
+            raise ValueError("pairs must be objects with 'key' and 'value'")
+        key, val = pair["key"], pair.get("value", "")
+        if not isinstance(key, str) or not _KV_KEY.fullmatch(key):
+            raise ValueError("has a key that is not a name (a letter, then letters, digits, '_', '.' or '-'; at most "
+                             "64 characters)")
+        if key in seen:
+            raise ValueError(f"has the key '{key}' twice")
+        seen.add(key)
+        if not isinstance(val, str):
+            raise ValueError(f"has a value for '{key}' that is not text")
+        val = val.strip()
+        if len(val) > MAX_VALUE:
+            raise ValueError(f"has a value for '{key}' longer than {MAX_VALUE} characters")
+        if _CONTROL.search(val):
+            raise ValueError(f"has a value for '{key}' with control characters")
+        if ";" in val:
+            raise ValueError(f"has a value for '{key}' with a ';' (it separates the pairs in the text form)")
+        out.append({"key": key, "value": val})
+    return out
+
+
+def keyvalue_text(value: Any) -> str:
+    """``key=value; key=value`` — how a keyvalue field is shown in a table cell or a document."""
+    if not isinstance(value, list):
+        return ""
+    return "; ".join(f"{p.get('key', '')}={p.get('value', '')}" for p in value if isinstance(p, dict))
 
 
 def _coerce(db: Session, f: FieldDef, value: Any) -> Any:
@@ -55,6 +113,8 @@ def _coerce(db: Session, f: FieldDef, value: Any) -> Any:
             raise ValueError("must be a number") from None
     if t == "diagram":
         return _diagram(value)
+    if t == "keyvalue":
+        return keyvalue_pairs(value)
     if t == "steps":
         if not isinstance(value, list):
             raise ValueError("must be a list of steps")

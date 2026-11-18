@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,7 +12,7 @@ from almlight.core.db import get_db
 from almlight.core.deps import current_user
 from almlight.core.schemas import UserDirectory
 from almlight.modules.baselines import service
-from almlight.modules.baselines.models import Baseline
+from almlight.modules.baselines.models import Baseline, BaselineItem
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
@@ -28,21 +28,29 @@ class BaselineIn(BaseModel):
     revision_rule: str = "latest"
 
 
-def _out(db: Session, b: Baseline, users: UserDirectory) -> dict[str, Any]:
+def _out(db: Session, b: Baseline, users: UserDirectory, contained: Item | None = None) -> dict[str, Any]:
     scope_key = db.execute(select(Item.key).where(Item.id == b.scope_root_id)).scalar() if b.scope_root_id else None
     return {"id": str(b.id), "name": b.name, "description": b.description, "scope": scope_key,
             "revision_rule": b.revision_rule, "item_count": b.item_count, "link_count": b.link_count,
-            "created_by": users.ref(b.created_by), "created_at": b.created_at.isoformat()}
+            "created_by": users.ref(b.created_by), "created_at": b.created_at.isoformat(),
+            "scope_is_document": contained is not None and b.scope_root_id == contained.id}
 
 
 @router.get("")
-def list_baselines(project_key: str, user: User = Depends(current_user), db: Session = Depends(get_db)
-                   ) -> list[dict[str, Any]]:
+def list_baselines(project_key: str, contains: str | None = Query(default=None, description="Item key"),
+                   user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """The baselines of the project; ``contains=<item key>`` keeps those that hold a version of that item (for
+    instance the baselines of a specification). ``scope_is_document`` is true where the baseline was taken of that item
+    as its scope."""
     project = get_project(db, project_key, user)
-    rows = db.execute(select(Baseline).where(Baseline.project_id == project.id)
-                      .order_by(Baseline.created_at.desc())).scalars().all()
+    stmt = select(Baseline).where(Baseline.project_id == project.id)
+    contained = None
+    if contains:
+        contained = items_svc.get_item(db, project, contains)
+        stmt = stmt.where(Baseline.id.in_(select(BaselineItem.baseline_id).where(BaselineItem.item_id == contained.id)))
+    rows = db.execute(stmt.order_by(Baseline.created_at.desc())).scalars().all()
     users = UserDirectory(db)
-    return [_out(db, b, users) for b in rows]
+    return [_out(db, b, users, contained) for b in rows]
 
 
 @router.post("", status_code=201)

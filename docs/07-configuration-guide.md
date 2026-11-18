@@ -42,8 +42,12 @@ item_types:
         type: enum
         options: [{key: low, label: Low}, {key: high, label: High}]
         classify: {field: effort_total, bands: [[0, low], [40, high]]}
-      # types: string, text, integer, number, boolean, date, enum, multienum, tags, user, url, steps
+      # types: string, text, integer, number, boolean, date, enum, multienum, tags, user, url, steps, keyvalue
       # steps = ordered list of {step, expected} (test steps); formula: + - * / // % ( ), min, max, abs, round
+      # keyvalue = ordered list of {key, value} (e.g. run parameters OS = Linux): at most 50 pairs, keys start with a
+      #   letter (letters, digits, _ . -, 64 characters), unique per field; values are text of at most 200 characters
+      #   without control characters or ';'. Input may also be {"OS": "Linux"} or the text "OS=Linux; Rig=B" (what the
+      #   Excel / CSV export writes). Not usable in queries; shown as key=value in tables and documents.
 
 link_types:
   - key: verifies
@@ -52,6 +56,7 @@ link_types:
     sources: [test_case]
     targets: [system_requirement]   # "*" = any type
     suspect_on_target_change: true  # changes of the target flag the link
+    confirm_min_role: contributor   # lowest role that may confirm a suspect link (contributor, reviewer or manager; default contributor)
     structural: false               # true = ordered hierarchy (documents, structures, feature tree)
     acyclic: false
     editable_on_frozen_source: false
@@ -92,6 +97,9 @@ semantics:                             # only needed when keys differ from the d
   excludes_link: excludes
   test_case_types: [test_case]
   test_run_type: test_run
+  test_run_template_type: test_run_template  # item type of run templates; null / unknown = templates off
+  test_run_template_link: created_from       # link run -> template; both must exist in the model for templates
+  test_run_parameters_field: parameters      # keyvalue field of the run type (and of the template)
   stakeholder_types: [stakeholder_requirement]
   element_types: [system_element]
   test_steps_field: test_steps         # steps field of test cases (step-wise execution)
@@ -107,24 +115,71 @@ semantics:                             # only needed when keys differ from the d
   task_type: task                      # scheduled work packages (fields start_date, due_date, progress)
   estimate_field: estimate             # effort of planned items (load, burn-down by estimate; hours on tasks)
   capacity_field: capacity             # effort available in a plan
+  # function orientation (chapter 21): functional chains, evidence per configuration, the shelf
+  function_types: [function]           # item types that are functions
+  realizes_link: realizes              # element -> function
+  chain_type: functional_chain         # item type of a functional chain (null = no chains)
+  chain_function_link: delivers        # chain -> the function it delivers
+  chain_step_link: involves            # chain -> function / element / interface, one step each
+  chain_step_attribute: step           # integer link attribute: position in the chain
+  chain_kind_field: chain_kind         # optional display fields: enum "kind" and user "owner" of a chain
+  chain_owner_field: chain_owner
+  compliance_types: [compliance_requirement]  # requirement types that need evidence
+  evidence_types: [compliance_evidence]          # item types that are evidence
+  evidence_link: demonstrates          # evidence -> requirement
+  evidence_basis_link: based_on        # evidence -> test case / test run
+  shelf_link: offered_on               # function -> feature (the shelf matrix)
+  shelf_offering_attribute: offering   # link attribute: standard, option, premium …
+  function_kind_field: function_kind   # optional display fields of the function types
+  function_owner_field: function_owner
+  shelf_status_field: shelf_status
+  physical_tests_field: physical_tests # integer field of test cases: physical tests one execution costs
 
 translations:                          # labels in other languages (English label -> translation), see 16-languages
   de:
     "System Requirement": "Systemanforderung"
     "Submit for review": "Zur Prüfung einreichen"
+
+hidden_pages: [timesheet, boards]      # project pages left out of the menu (default: none), see below
 ```
+
+`hidden_pages` keeps a project's menu to what its process needs. It names pages by their path segment under
+`/p/{key}/`: `activity`, `documents`, `structure`, `architecture`, `traceability`, `code`, `evidence`, `chains`,
+`shelf`, `changes`, `verification`, `risks`, `variants`, `baselines`, `connectors`, `plans`, `timeline`, `boards`,
+`timesheet`, `reports`. The dashboard, the items (every item page lives under them) and the settings (where the key is
+changed back) cannot be hidden; an unknown or repeated name is refused. A hidden page leaves the side menu and the app
+launcher, and the buttons that lead to it from the dashboard, Plans and Settings disappear. Its **address keeps
+working**, so a deep link — from a dashboard figure, a document view, a code reference or a search hit — still opens
+it. Hiding is presentation only: the routes, the API, the data and the permissions stay as they are, so it is no
+access control. The shipped
+templates hide nothing; a customer demo uses it to show only the pages its story needs
+([chapter 22](22-solution-library.md#223-trimming-the-menu-of-a-demo)).
 
 Engine features appear only when their bindings exist in the model: without a `risk` type there is no Risks page,
 without `release` and `planned_in` no Plans page, without `task`/`depends_on` the timeline shows plans only; without
 the dependency attributes every dependency is finish-to-start without lag. Resource load and levelling read the task
 estimate as hours; the capacity per person is the member's *hours per day* (Settings → Members). The
 release field `kind` (`release`, `iteration`, `milestone`) controls how a plan is shown. BOM columns come from the attributes `quantity`, `unit`,
-`find_number`, `effective_from` and `effective_to` of the structural link.
+`find_number`, `effective_from` and `effective_to` of the structural link. The function-orientation
+views follow the same rule: the evidence view needs an evidence type, a compliance type and the evidence link, the
+chain view the chain type and the step link, the shelf the shelf link; a project whose model binds none of them
+reports `{"enabled": false}` for all three (see [chapter 21](21-function-orientation.md)). Evidence without an
+applicability expression (or with one that cannot be read or names an unknown feature code) is never reusable for a
+configuration, whatever the 150 % default for other items.
 
 The shipped template (version 5) also contains the ISO 26262 **hazard** type: integer fields `s` (0–3), `e` (0–4)
 and `c` (0–3), `asil_score` with the formula `min(s, 1) * min(e, 1) * min(c, 1) * (s + e + c)` and `asil` classified
 from it (`[[0, qm], [7, a], [8, b], [9, c], [10, d]]` — the ISO 26262-3 table expressed as bands), plus `asil`,
 `safe_state` and `ftti` on system and subsystem requirements. The medini analyze connector and ReqIF imports fill them.
+
+A suspect link is cleared by *confirming* it after the changed target has been reviewed. `confirm_min_role` sets,
+per link type, the lowest project role that may do so (`contributor`, `reviewer` or `manager` — a `viewer` cannot
+change anything and is refused with a validation error). The server enforces it on every path: confirming, but also
+changing or removing a link that is suspect, because deleting it and creating it again would otherwise clear the flag
+without the role. The confirm action is offered in the user interface only to a user whose role meets it. Links that carry weight
+in an approval should ask for more than the default: in the `function_oriented` template the evidence links
+`demonstrates` and `based_on` need a `reviewer`, because confirming one turns an evidence status from *to be rechecked* back into
+*available* ([chapter 21](21-function-orientation.md)).
 
 State categories: `draft`, `review`, `released`, `obsolete`, `open`, `in_progress`, `closed`. Flags:
 `frozen` locks content and owned links; `released` marks the released version and enables *Revise*;

@@ -22,8 +22,9 @@ def test_export_test_run_as_junit_xml(page: Page):
     row = page.get_by_role("row").filter(has_text=run)
     expect(row).to_have_count(1)
     shot(page, "junit-export-runs-table")
+    row.get_by_test_id("run-export").click()  # the export icon became a menu: Excel, CSV, JSON, JUnit XML
     with page.expect_download() as dl:
-        row.get_by_test_id("export-junit").click()
+        page.get_by_test_id("export-junit").click()
     download = dl.value
     assert download.suggested_filename == f"{run}-junit.xml"
 

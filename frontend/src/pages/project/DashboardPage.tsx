@@ -90,7 +90,7 @@ export function DashboardPage() {
         <Card withBorder>
           <Group justify="space-between" mb="sm">
             <Title order={5}>{tx("Recent activity")}</Title>
-            <Anchor component={Link} to={`/p/${key}/activity`} size="sm">{tx("All activity")}</Anchor>
+            {model.offers("activity") && <Anchor component={Link} to={`/p/${key}/activity`} size="sm">{tx("All activity")}</Anchor>}
           </Group>
           <Stack gap={6}>
             {audit.slice(0, 12).map((e) => (

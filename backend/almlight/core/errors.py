@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.exc import DBAPIError
 
 
@@ -77,6 +78,15 @@ def sqlstate(exc: DBAPIError) -> str | None:
     return getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
 
 
+NUL_MESSAGE = "Text must not contain NUL characters"
+
+
+def is_nul_error(exc: DBAPIError) -> bool:
+    """PostgreSQL cannot store a NUL character in text or JSON: the driver refuses it as a parameter (psycopg) or the
+    server refuses it inside JSON (22P05). Either way it is the caller's input, not a fault."""
+    return sqlstate(exc) == "22P05" or "NUL (0x00)" in str(getattr(exc, "orig", exc))
+
+
 def install_error_handlers(app: FastAPI) -> None:
     from almlight.core.i18n import request_locale, tr
 
@@ -88,6 +98,9 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(DBAPIError)
     async def _database(request: Request, exc: DBAPIError) -> JSONResponse:
+        if is_nul_error(exc):  # nothing was written; the session is rolled back when the request ends
+            message = tr(NUL_MESSAGE, request_locale(request)) or NUL_MESSAGE
+            return JSONResponse(status_code=422, content=_body("validation_failed", message))
         if sqlstate(exc) not in CONFLICTING_STATES:
             raise exc  # a real fault: the handler below answers and the server logs it
         message = tr(CONFLICT_MESSAGE, request_locale(request)) or CONFLICT_MESSAGE
@@ -99,6 +112,16 @@ def install_error_handlers(app: FastAPI) -> None:
         message = tr("Internal server error", request_locale(request)) or "Internal server error"
         return JSONResponse(status_code=500, content=_body("internal_error", message),
                             headers={"Cache-Control": "no-store"})
+
+    @app.exception_handler(PydanticValidationError)
+    async def _model_validation(request: Request, exc: PydanticValidationError) -> JSONResponse:
+        """A model built inside a handler from request data (not by FastAPI itself) is still the caller's input: 422."""
+        errors = [{"loc": list(e.get("loc", [])), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
+        return JSONResponse(
+            status_code=422, content=_body("validation_failed",
+                                           tr("Request validation failed", request_locale(request)) or "",
+                                           {"errors": errors})
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

@@ -28,7 +28,7 @@ If `ALMLIGHT_ADMIN_PASSWORD` is empty, a password is generated once and printed 
 | `ALMLIGHT_DATABASE_URL` | set by compose | SQLAlchemy URL (`postgresql+psycopg://…`) for external databases |
 | `ALMLIGHT_SECRET_KEY` | generated, stored in `/data/secret_key` | Session signing key |
 | `ALMLIGHT_ADMIN_USERNAME` / `ALMLIGHT_ADMIN_PASSWORD` | `admin` / generated | First administrator (empty installation only) |
-| `ALMLIGHT_DEMO_DATA` | `false` | Load the demo project and demo users |
+| `ALMLIGHT_DEMO_DATA` | `false` | Load the demo projects and demo users: `DEMO` (systems engineering) and `NIM` (function-oriented, fictional climate controllers; [22](22-solution-library.md)) |
 | `ALMLIGHT_AZURE_OPENAI_ENDPOINT` / `_API_KEY` / `_DEPLOYMENT` | – | AI assistant ([19](19-ai-assistant.md)); all three switch it on, the key stays on the server |
 | `ALMLIGHT_AZURE_OPENAI_API_VERSION` / `_RESPONSES_API_VERSION` | `2024-10-21` / `2025-04-01-preview` | API versions of the two Azure surfaces (chat completions and responses) |
 | `ALMLIGHT_ASSISTANT_API` / `ALMLIGHT_ASSISTANT_REASONING_EFFORT` | `auto` / – | Pin the surface instead of detecting it; reasoning effort for reasoning models |

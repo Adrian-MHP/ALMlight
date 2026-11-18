@@ -37,5 +37,7 @@
 | [0033](0033-managed-hosting-on-container-apps.md) | Shared installations run as a single managed container, not as a scaled-out service | accepted |
 | [0034](0034-ai-assistant-tools-and-confirmation.md) | The AI assistant reads through the normal services and may only propose changes | accepted |
 | [0035](0035-diagrams-as-views-over-the-model.md) | Architecture diagrams are views over the project's own model, not a second notation | accepted |
+| [0036](0036-function-orientation-as-views.md) | Functional chains, evidence per configuration and the shelf are views bound by semantics | accepted |
+| [0037](0037-test-run-selection-pinning-and-templates.md) | Test runs: selection sources, version pinning and run templates as item types | accepted |
 
 Format: context → decision → consequences. New decisions get the next number; superseded ones stay with a note.

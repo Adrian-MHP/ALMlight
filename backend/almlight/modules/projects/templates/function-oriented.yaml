@@ -1,0 +1,1423 @@
+# Process template: function-oriented product development for a configurable product line.
+#
+# For a manufacturer that sells configurations of a product line into several markets and has to show mandatory
+# evidence — test reports, analyses, similarity statements — for every configuration. Typical cases: building
+# technology, industrial drives, medical devices, machinery, rail components. Use it as the start of a customer
+# demo or a customer template (docs/22-solution-library.md).
+#
+# Derived from systems-engineering.yaml. Every item-type key, link-type key, workflow and field the engine relies on
+# is kept. Added on top:
+#   * compliance_requirement — a requirement of a market, standard or authority; change-controlled, needs evidence
+#   * compliance_evidence    — a report, analysis or similarity statement; accepted by a second person with signature
+#   * functional_chain       — the ordered functions, elements and interfaces behind a function the customer sees
+#   * link types delivers, involves, demonstrates, based_on, offered_on
+#   * fields on function and test case (kind, owner, shelf status, physical tests per execution)
+# Removed because they are specific to one industry: the ASIL fields and the HARA scoring of the hazard type.
+#
+# The `semantics:` block binds the three views of docs/21-function-orientation.md (evidence per configuration,
+# functional chains, the shelf) to the types and links below; a customer template renames them there.
+key: function_oriented
+label: Function-Oriented Product Line (generic)
+description: >-
+  A configurable product line sold into several markets, from stakeholder and compliance requirement via function and
+  system element to test and evidence: functional chains, evidence reuse per configuration and a shelf of function
+  building blocks.
+version: 1
+revision_scheme: letters
+
+# Presentation only: pages left out of the navigation (docs/07-configuration-guide.md). Empty = every page is offered.
+hidden_pages: []
+
+semantics:
+  function_types: [function]
+  realizes_link: realizes
+  chain_type: functional_chain
+  chain_function_link: delivers
+  chain_step_link: involves
+  chain_step_attribute: step
+  chain_kind_field: chain_kind
+  chain_owner_field: chain_owner
+  compliance_types: [compliance_requirement]
+  evidence_types: [compliance_evidence]
+  evidence_link: demonstrates
+  evidence_basis_link: based_on
+  shelf_link: offered_on
+  shelf_offering_attribute: offering
+  function_kind_field: function_kind
+  function_owner_field: function_owner
+  shelf_status_field: shelf_status
+  physical_tests_field: physical_tests
+
+item_types:
+  - key: specification
+    label: Specification
+    prefix: SPEC
+    category: document
+    document: true
+    workflow: document
+    description: A controlled document assembled from items (like a live document).
+    fields:
+      - key: doc_kind
+        label: Document kind
+        type: enum
+        options:
+          - {key: stakeholder_specification, label: Stakeholder specification}
+          - {key: system_specification, label: System specification}
+          - {key: module_specification, label: Module specification}
+          - {key: test_specification, label: Test specification}
+          - {key: compliance_matrix, label: Compliance matrix}
+          - {key: other, label: Other}
+
+  - key: heading
+    label: Heading
+    prefix: H
+    category: document
+    description: Chapter heading inside a specification.
+
+  - key: stakeholder_requirement
+    label: Stakeholder Requirement
+    prefix: STK
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: >-
+      Need of a customer, market or other stakeholder — the problem space. Requirements of a market or standard are
+      modelled as compliance requirements.
+    fields:
+      - {key: priority, label: Priority, type: enum, options: [must, should, could, wont], default: should}
+      - {key: customer, label: Customer, type: string}
+      - {key: source, label: Source, type: string, help: "Customer, market study, request for proposal, ..."}
+      - {key: rationale, label: Rationale, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: compliance_requirement
+    label: Compliance Requirement
+    prefix: CMP
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: >-
+      Requirement of a market, standard or authority — regulation, clause and means of compliance. Evidence
+      demonstrates it.
+    fields:
+      - key: regulation
+        label: Regulation
+        type: enum
+        required: true
+        options:
+          - {key: electrical_safety, label: Electrical safety}
+          - {key: emc, label: Electromagnetic compatibility}
+          - {key: radio, label: Radio equipment}
+          - {key: energy, label: Energy efficiency}
+          - {key: cybersecurity, label: Product cybersecurity}
+          - {key: environment, label: Environment and materials}
+          - {key: market_specific, label: Market-specific rule}
+          - {key: other, label: Other}
+      - {key: clause, label: Clause, type: string, help: "Clause, section or annex, e.g. 5.2.3"}
+      - key: jurisdiction
+        label: Jurisdiction
+        type: multienum
+        options:
+          - {key: eu, label: EU}
+          - {key: uk, label: UK}
+          - {key: na, label: North America}
+          - {key: jp, label: Japan}
+          - {key: au, label: Australia}
+      - key: compliance_method
+        label: Compliance method
+        type: enum
+        options: [test, analysis, similarity, inspection]
+        default: test
+        help: Means of compliance planned for this requirement
+      - {key: rationale, label: Rationale, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: system_requirement
+    label: System Requirement
+    prefix: SYS
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: What the system must do or be — solution-neutral and verifiable.
+    fields:
+      - {key: priority, label: Priority, type: enum, options: [must, should, could, wont], default: should}
+      - key: kind
+        label: Kind
+        type: enum
+        options: [functional, performance, interface, environmental, safety, security, regulatory, constraint]
+        default: functional
+      - key: verification_method
+        label: Verification method
+        type: enum
+        options: [test, analysis, similarity, inspection, demonstration]
+        default: test
+      - {key: safety_relevant, label: Safety relevant, type: boolean, default: false}
+      - {key: rationale, label: Rationale, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: element_requirement
+    label: Subsystem / Module Requirement
+    prefix: MRQ
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Requirement allocated to a subsystem, module or component.
+    fields:
+      - {key: priority, label: Priority, type: enum, options: [must, should, could, wont], default: should}
+      - key: discipline
+        label: Discipline
+        type: enum
+        options: [mechatronic, hardware, software, mechanical, electrical]
+      - key: verification_method
+        label: Verification method
+        type: enum
+        options: [test, analysis, similarity, inspection, demonstration]
+        default: test
+      - {key: safety_relevant, label: Safety relevant, type: boolean, default: false}
+      - {key: rationale, label: Rationale, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: function
+    label: Function
+    prefix: FN
+    category: architecture
+    workflow: element
+    description: >-
+      What the product does, independent of the solution (RFLP "F"). Customer functions are what the customer sees;
+      technical functions realise them.
+    fields:
+      - key: function_kind
+        label: Function kind
+        type: enum
+        options:
+          - {key: customer_function, label: Customer function}
+          - {key: technical_function, label: Technical function}
+        default: technical_function
+      - {key: function_owner, label: Function owner, type: user}
+      - key: disciplines
+        label: Disciplines
+        type: multienum
+        options: [mechatronic, hardware, software, mechanical, electrical]
+      - key: shelf_status
+        label: Shelf status
+        type: enum
+        options:
+          - {key: concept, label: Concept}
+          - {key: in_development, label: In development}
+          - {key: verified, label: Verified}
+          - {key: pre_certified, label: Pre-certified}
+        default: concept
+        help: Maturity of the function as a building block on the shelf — pre-certified means its evidence can be reused
+
+  - key: functional_chain
+    label: Functional Chain
+    prefix: FC
+    category: architecture
+    workflow: element
+    description: >-
+      A functional chain: the ordered functions, elements and interfaces through which a customer function is
+      delivered — an energy, signal, information or material flow, or an operation.
+    fields:
+      - {key: chain_owner, label: Chain owner, type: user}
+      - key: chain_kind
+        label: Chain kind
+        type: enum
+        options:
+          - {key: energy, label: Energy}
+          - {key: signal, label: Signal}
+          - {key: information, label: Information}
+          - {key: material, label: Material}
+          - {key: operation, label: Operation}
+      - {key: summary, label: Summary, type: text}
+
+  - key: system_element
+    label: System Element
+    prefix: SE
+    category: architecture
+    workflow: element
+    change_controlled: true
+    description: Logical or physical building block — product, system, subsystem, module or component.
+    fields:
+      # The option keys product, module and component are read by the reuse indicators — keep them.
+      - key: level
+        label: Level
+        type: enum
+        required: true
+        options: [product, system, subsystem, module, component]
+        default: module
+      - {key: perspective, label: Perspective, type: enum, options: [logical, physical], default: logical}
+      - key: discipline
+        label: Discipline
+        type: enum
+        options: [mechatronic, hardware, software, mechanical, electrical]
+      - key: reuse_strategy
+        label: Reuse strategy
+        type: enum
+        options: [new, modified, reused, standard, purchased]
+        help: Decision per element — develop new, modify, reuse unchanged, standard part or buy.
+      - {key: part_number, label: Part number, type: string}
+      - {key: supplier, label: Supplier, type: string}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: interface
+    label: Interface
+    prefix: IF
+    category: architecture
+    workflow: element
+    description: Mechanical, electrical, data or software interface between elements.
+    fields:
+      - {key: interface_kind, label: Interface kind, type: enum, options: [mechanical, electrical, data, software, fluid, thermal]}
+      - {key: standardized, label: Standardized, type: boolean, default: false}
+
+  - key: diagram
+    label: Architecture Diagram
+    prefix: DIA
+    category: architecture
+    workflow: element
+    description: >-
+      A view of the architecture: elements, functions, interfaces and requirements of this project, placed on a
+      canvas. The elements stay items of the project — a diagram shows them, it does not own them, and a
+      relationship drawn here is a real link.
+    fields:
+      - key: viewpoint
+        label: Viewpoint
+        type: enum
+        options:
+          - {key: context, label: System context}
+          - {key: decomposition, label: Decomposition}
+          - {key: internal, label: Internal structure and interfaces}
+          - {key: allocation, label: Requirements allocation}
+          - {key: deployment, label: Physical/deployment}
+          - {key: free, label: Free}
+        default: free
+        help: What the diagram is for. It suggests the element and relationship types, it does not restrict them.
+      - {key: content, label: Diagram, type: diagram, help: "Nodes and edges with their places on the canvas"}
+
+  - key: test_case
+    label: Test Case
+    prefix: TC
+    category: verification
+    workflow: test_case
+    description: How a requirement, function or element is verified — physical test, simulation, analysis or inspection.
+    fields:
+      - key: test_method
+        label: Test method
+        type: enum
+        options:
+          - {key: physical_test, label: Physical test}
+          - {key: simulation, label: Simulation}
+          - {key: analysis, label: Analysis}
+          - {key: inspection, label: Inspection}
+        default: physical_test
+      - key: test_kind
+        label: Test kind
+        type: enum
+        options:
+          - {key: safety, label: Electrical safety}
+          - {key: emc, label: EMC}
+          - {key: radio, label: Radio}
+          - {key: environmental, label: Environmental}
+          - {key: ingress, label: Ingress protection}
+          - {key: fire_behaviour, label: Fire behaviour}
+          - {key: functional, label: Functional}
+          - {key: endurance, label: Endurance}
+          - {key: other, label: Other}
+      - key: physical_tests
+        label: Physical tests per execution
+        type: integer
+        min: 0
+        help: Number of physical tests (samples, laboratory slots) one execution costs — 0 for simulation, analysis or inspection
+      - key: test_level
+        label: Test level
+        type: enum
+        options: [unit, integration, system, acceptance, validation]
+        default: system
+      - {key: method, label: Method, type: enum, options: [manual, automated, hil, analysis, inspection], default: manual}
+      - {key: automation_id, label: Automation ID, type: string, help: "Test name in CI results (e.g. JUnit classname.name)"}
+      - {key: preconditions, label: Preconditions, type: text}
+      - {key: test_steps, label: Test steps, type: steps, help: "Step-by-step actions with expected results; executed one by one in test runs"}
+      - {key: steps, label: Steps (free text), type: text}
+      - {key: expected_result, label: Expected result, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: compliance_evidence
+    label: Compliance Evidence
+    prefix: EV
+    category: verification
+    workflow: evidence
+    description: >-
+      A piece of evidence that a requirement is met — test report, analysis or similarity statement. It is accepted
+      only after review by a second person with an electronic signature.
+    fields:
+      - key: evidence_kind
+        label: Evidence kind
+        type: enum
+        options:
+          - {key: test_report, label: Test report}
+          - {key: analysis_report, label: Analysis report}
+          - {key: similarity_statement, label: Similarity statement}
+          - {key: inspection_report, label: Inspection report}
+          - {key: declaration, label: Declaration of conformity}
+      - key: compliance_method
+        label: Compliance method
+        type: enum
+        options: [test, analysis, similarity, inspection]
+        default: test
+        help: Means of compliance planned for this requirement
+      - {key: report_number, label: Report number, type: string}
+      - {key: report_date, label: Report date, type: date}
+      - key: submission_status
+        label: Submission status
+        type: enum
+        options:
+          - {key: not_submitted, label: Not submitted}
+          - {key: submitted, label: Submitted}
+          - {key: accepted, label: Accepted by the certifying body}
+        default: not_submitted
+      - {key: summary, label: Summary, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: risk
+    label: Risk
+    prefix: RSK
+    category: risk
+    workflow: risk
+    description: Hazard or failure mode rated by severity, occurrence and detection (FMEA); mitigated by requirements, tests and evidence.
+    fields:
+      - {key: failure_mode, label: Failure mode / hazard, type: string}
+      - {key: effect, label: Effect, type: text}
+      - {key: cause, label: Cause, type: text}
+      - {key: severity, label: Severity (S), type: integer, min: 1, max: 10, help: "1 = no effect ... 10 = hazardous without warning"}
+      - {key: occurrence, label: Occurrence (O), type: integer, min: 1, max: 10, help: "1 = remote ... 10 = very high"}
+      - {key: detection, label: Detection (D), type: integer, min: 1, max: 10, help: "1 = certain detection ... 10 = undetectable"}
+      - {key: rpn, label: Risk priority number (RPN), type: integer, formula: "severity * occurrence * detection"}
+      - key: risk_level
+        label: Risk level
+        type: enum
+        options: [{key: low, label: Low, color: green}, {key: medium, label: Medium, color: yellow}, {key: high, label: High, color: red}]
+        classify: {field: rpn, bands: [[1, low], [80, medium], [200, high]]}
+      - {key: mitigation, label: Mitigation, type: text}
+      - {key: severity_after, label: Severity after mitigation, type: integer, min: 1, max: 10}
+      - {key: occurrence_after, label: Occurrence after mitigation, type: integer, min: 1, max: 10}
+      - {key: detection_after, label: Detection after mitigation, type: integer, min: 1, max: 10}
+      - {key: rpn_after, label: Residual RPN, type: integer, formula: "severity_after * occurrence_after * detection_after"}
+      - key: residual_level
+        label: Residual risk level
+        type: enum
+        options: [{key: low, label: Low, color: green}, {key: medium, label: Medium, color: yellow}, {key: high, label: High, color: red}]
+        classify: {field: rpn_after, bands: [[1, low], [80, medium], [200, high]]}
+
+  - key: release
+    label: Release
+    prefix: REL
+    category: planning
+    workflow: release
+    description: A planned release, milestone or iteration with a time frame; requirements, changes and test runs are planned into it.
+    fields:
+      - key: kind
+        label: Kind
+        type: enum
+        options: [{key: release, label: Release}, {key: iteration, label: Iteration / sprint}, {key: milestone, label: Milestone}]
+        default: release
+      - {key: start_date, label: Start, type: date}
+      - {key: due_date, label: Due, type: date}
+      - {key: capacity, label: Capacity, type: number, min: 0, help: "Available effort in the unit of the estimates"}
+      - {key: goal, label: Goal, type: text}
+
+  - key: task
+    label: Task
+    prefix: TSK
+    category: planning
+    workflow: task
+    description: A scheduled piece of work (work package) with dates, progress and dependencies — shown in the timeline.
+    fields:
+      - {key: start_date, label: Start, type: date}
+      - {key: due_date, label: Finish, type: date}
+      - {key: progress, label: Progress (%), type: integer, min: 0, max: 100, default: 0}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours — used for the resource load and compared with the recorded time"}
+
+  - key: test_run
+    label: Test Run
+    prefix: TR
+    category: verification
+    workflow: test_run
+    description: Execution of a set of test cases against a test sample, configuration or baseline.
+    fields:
+      - {key: environment, label: Test facility, type: string}
+      - {key: build, label: Test sample, type: string}
+      - {key: variant, label: Configuration, type: string, help: Key of the configuration under test}
+      - {key: planned_date, label: Planned date, type: date}
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+
+  - key: test_run_template
+    label: Test Run Template
+    prefix: TRT
+    category: verification
+    workflow: simple
+    description: Properties and selection rule for new test runs.
+    fields:
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: environment, label: Test facility, type: string}
+      - {key: build, label: Test sample, type: string}
+      - {key: variant, label: Configuration, type: string, help: Key of the configuration under test}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+      - {key: selection_document, label: Specification, type: string, help: Key of the specification whose test cases are selected}
+      - {key: selection_baseline, label: Specification baseline, type: string, pattern: "^[0-9a-fA-F-]{36}$", help: "Optional: freeze on this baseline (its id)"}
+      - {key: selection_query, label: Selection query, type: string, help: "Query language, e.g. type:test_case state:ready"}
+
+  - key: problem_report
+    label: Problem Report
+    prefix: PR
+    category: change
+    workflow: problem_report
+    description: Observed problem or deviation (CMII problem report).
+    fields:
+      - {key: severity, label: Severity, type: enum, options: [minor, major, critical], default: major}
+      - {key: found_in, label: Found in, type: string}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: change_request
+    label: Change Request
+    prefix: CR
+    category: change
+    workflow: change_request
+    description: Proposed change with impact analysis and decision (ECR).
+    fields:
+      - key: reason
+        label: Reason
+        type: enum
+        options: [customer_request, defect, improvement, cost_reduction, regulatory, obsolescence]
+        default: improvement
+      - {key: priority, label: Priority, type: enum, options: [low, medium, high, critical], default: medium}
+      - {key: impact_analysis, label: Impact analysis, type: text}
+      - {key: decision, label: Decision, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: change_order
+    label: Change Order
+    prefix: CO
+    category: change
+    workflow: change_order
+    description: Authorised implementation of a change; releases the revised items (ECO/ECN).
+    fields:
+      - {key: planned_release, label: Planned release, type: date}
+      - {key: implementation_plan, label: Implementation plan, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: document
+    label: Document
+    prefix: DOC
+    category: document
+    workflow: element
+    change_controlled: true
+    description: Controlled file — drawing, CAD model, datasheet, certificate, report.
+    fields:
+      - key: doc_kind
+        label: Document kind
+        type: enum
+        options: [drawing, cad_model, datasheet, report, certificate, manual, other]
+      - {key: external_ref, label: External reference, type: string, help: "ID in PDM/CAD or another system"}
+      - {key: classification, label: Classification, type: enum, options: [public, internal, confidential], default: internal}
+
+  - key: feature
+    label: Feature
+    prefix: FEAT
+    category: variability
+    workflow: simple
+    description: Configurable characteristic of the product line (feature model) — platform, market, option.
+    fields:
+      - key: code
+        label: Code
+        type: string
+        required: true
+        pattern: "^[A-Za-z][A-Za-z0-9_]{0,39}$"
+        help: Identifier used in applicability expressions, e.g. OUTDOOR
+      - {key: feature_kind, label: Kind, type: enum, options: [mandatory, optional], default: optional}
+      - key: group
+        label: Child group
+        type: enum
+        options: [none, alternative, or]
+        default: none
+        help: How the child features combine — alternative = exactly one, or = at least one.
+
+  - key: variant
+    label: Configuration
+    prefix: VAR
+    category: variability
+    workflow: element
+    description: A product configuration — the selection of features one customer order or offer is built on.
+    fields:
+      - {key: selection, label: Selected features, type: tags, help: Feature codes}
+      - {key: customer, label: Customer, type: string}
+      - {key: market, label: Market, type: string}
+      - {key: platform, label: Platform, type: string, help: Platform the configuration is built on}
+
+link_types:
+  - key: contains
+    label: contains
+    reverse_label: contained in
+    description: Ordered hierarchy — document outline, product decomposition (with quantity) and feature tree.
+    structural: true
+    acyclic: true
+    sources: [specification, heading, system_element, function, feature]
+    targets: [heading, stakeholder_requirement, compliance_requirement, system_requirement, element_requirement,
+              function, system_element, interface, test_case, compliance_evidence, document, feature, diagram]
+    attributes:
+      - {key: quantity, label: Quantity, type: number, min: 0}
+      - {key: unit, label: Unit, type: enum, options: [pcs, set, m, kg, l]}
+      - {key: find_number, label: Find number, type: string}
+      - {key: effective_from, label: Effective from, type: date}
+      - {key: effective_to, label: Effective until, type: date}
+
+  - key: derives_from
+    label: derives from
+    reverse_label: refined by
+    description: A lower-level requirement is derived from a higher-level one.
+    acyclic: true
+    suspect_on_target_change: true
+    sources: [system_requirement, element_requirement, compliance_requirement]
+    targets: [stakeholder_requirement, compliance_requirement, system_requirement, element_requirement]
+
+  - key: satisfies
+    label: satisfies
+    reverse_label: allocated to / satisfied by
+    description: Allocation — the element or function satisfies the requirement.
+    suspect_on_target_change: true
+    sources: [system_element, function, interface]
+    targets: [stakeholder_requirement, compliance_requirement, system_requirement, element_requirement]
+
+  - key: realizes
+    label: realizes
+    reverse_label: realized by
+    description: A logical or physical element realises a function (RFLP).
+    suspect_on_target_change: true
+    sources: [system_element]
+    targets: [function]
+
+  - key: connects
+    label: connects
+    reverse_label: connected by
+    sources: [interface]
+    targets: [system_element]
+
+  - key: verifies
+    label: verifies
+    reverse_label: verified by
+    suspect_on_target_change: true
+    sources: [test_case]
+    targets: [stakeholder_requirement, compliance_requirement, system_requirement, element_requirement,
+              system_element, function, interface, functional_chain]
+
+  - key: documented_by
+    label: documented by
+    reverse_label: documents
+    suspect_on_target_change: true
+    sources: ["*"]
+    targets: [document]
+
+  - key: affects
+    label: affects
+    reverse_label: affected by
+    description: Items that a problem, request or order touches (affected / solution items).
+    # Not "*": releasing a change order moves every affected item (revise/add) to its released state without that
+    # item's own approval. That must not accept evidence, residual risks, or approve changes — their
+    # released state is an approval with e-signature of its own. Link such items with relates_to instead.
+    sources: [problem_report, change_request, change_order]
+    targets: [specification, heading, stakeholder_requirement, compliance_requirement, system_requirement,
+              element_requirement, function, functional_chain, system_element, interface, diagram, test_case,
+              release, task, test_run, problem_report, document, feature, variant]
+    attributes:
+      - {key: action, label: Action, type: enum, options: [revise, add, obsolete, review], default: revise}
+
+  - key: implements
+    label: implements
+    reverse_label: implemented by
+    sources: [change_order]
+    targets: [change_request]
+
+  - key: escalates_to
+    label: escalates to
+    reverse_label: raised from
+    sources: [problem_report]
+    targets: [change_request]
+
+  - key: requires
+    label: requires
+    reverse_label: required by
+    description: Feature constraint — selecting the source requires the target.
+    sources: [feature]
+    targets: [feature]
+
+  - key: excludes
+    label: excludes
+    reverse_label: excluded by
+    description: Feature constraint — source and target cannot be selected together.
+    sources: [feature]
+    targets: [feature]
+
+  - key: relates_to
+    label: relates to
+    reverse_label: related to
+    editable_on_frozen_source: true
+
+  - key: mitigated_by
+    label: mitigated by
+    reverse_label: mitigates
+    description: A requirement, design element, test or piece of evidence that reduces a risk.
+    sources: [risk]
+    targets: [stakeholder_requirement, compliance_requirement, system_requirement, element_requirement,
+              system_element, function, test_case, compliance_evidence]
+    suspect_on_target_change: true
+
+  - key: risk_for
+    label: risk for
+    reverse_label: has risk
+    description: The function, element, interface or functional chain a risk applies to.
+    sources: [risk]
+    targets: [function, system_element, interface, functional_chain]
+
+  - key: planned_in
+    label: planned in
+    reverse_label: plans
+    description: Work planned into a release, milestone or iteration (planning does not change the item, so frozen items can be planned).
+    editable_on_frozen_source: true
+    sources: [stakeholder_requirement, compliance_requirement, system_requirement, element_requirement,
+              system_element, test_case, test_run, compliance_evidence, problem_report, change_request,
+              change_order, task]
+    targets: [release]
+
+  - key: created_from
+    label: created from
+    reverse_label: template of
+    description: The template a test run was created from; the runs of one template form its group.
+    sources: [test_run]
+    targets: [test_run_template]
+
+  - key: part_of
+    label: part of
+    reverse_label: contains
+    description: Plan hierarchy — an iteration or milestone belongs to a release.
+    editable_on_frozen_source: true
+    acyclic: true
+    sources: [release]
+    targets: [release]
+
+  - key: depends_on
+    label: depends on
+    reverse_label: required for
+    description: Schedule dependency in the timeline — by default the source starts when the target is finished.
+    editable_on_frozen_source: true
+    acyclic: true
+    sources: [task, release]
+    targets: [task, release]
+    attributes:
+      - key: dependency_type
+        label: Dependency type
+        type: enum
+        default: fs
+        options:
+          - {key: fs, label: Finish-to-start}
+          - {key: ss, label: Start-to-start}
+          - {key: ff, label: Finish-to-finish}
+          - {key: sf, label: Start-to-finish}
+      - {key: lag, label: Lag (working days), type: integer, default: 0, help: "Waiting time after the predecessor; negative = lead"}
+
+  # --- links of the functional chains, the evidence and the shelf --------------------------------------------
+  - key: delivers
+    label: delivers
+    reverse_label: delivered by
+    description: The customer function a functional chain delivers.
+    suspect_on_target_change: true
+    sources: [functional_chain]
+    targets: [function]
+
+  - key: involves
+    label: involves
+    reverse_label: involved in
+    description: A step of a functional chain — a function, element or interface, in order.
+    suspect_on_target_change: true
+    sources: [functional_chain]
+    targets: [function, system_element, interface]
+    attributes:
+      - {key: step, label: Step, type: integer, min: 1, help: Position in the chain}
+      - {key: role, label: Role in the chain, type: string, help: "e.g. takes the signal in, filters it, switches the output"}
+
+  - key: demonstrates
+    label: demonstrates
+    reverse_label: demonstrated by
+    description: Evidence demonstrates that a requirement is met.
+    suspect_on_target_change: true
+    confirm_min_role: reviewer
+    sources: [compliance_evidence]
+    targets: [compliance_requirement, stakeholder_requirement, system_requirement, element_requirement]
+
+  - key: based_on
+    label: based on
+    reverse_label: basis for
+    description: The test case, test run or document an evidence rests on.
+    suspect_on_target_change: true
+    confirm_min_role: reviewer
+    sources: [compliance_evidence]
+    targets: [test_case, test_run, document]
+
+  - key: offered_on
+    label: offered on
+    reverse_label: offers
+    description: Shelf — a function is offered on a feature (platform, offer level, option) as standard, option or premium. No link means not offered.
+    editable_on_frozen_source: true
+    sources: [function]
+    targets: [feature]
+    attributes:
+      - key: offering
+        label: Offering
+        type: enum
+        required: true
+        options:
+          - {key: standard, label: Standard}
+          - {key: option, label: Option}
+          - {key: premium, label: Premium}
+
+workflows:
+  - key: requirement
+    label: Requirement lifecycle
+    states:
+      - {key: draft, label: Draft, category: draft, initial: true, color: gray}
+      - {key: in_review, label: In Review, category: review, frozen: true, color: yellow}
+      - {key: approved, label: Approved, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: submit, label: Submit for review, from: [draft], to: in_review}
+      - {key: rework, label: Back to draft, from: [in_review], to: draft, comment_required: true}
+      - key: approve
+        label: Approve
+        from: [in_review]
+        to: approved
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: draft}
+      - key: make_obsolete
+        label: Make obsolete
+        from: [approved]
+        to: obsolete
+        min_role: reviewer
+        comment_required: true
+        # an approved requirement drops out of every evidence count when it becomes obsolete: not one person alone
+        approval: {roles: [reviewer], count: 1, signature: true, allow_self_approval: false}
+
+  - key: element
+    label: Maturity (In Work / Frozen / Released)
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: frozen, label: Frozen, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: freeze, label: Freeze for review, from: [in_work], to: frozen}
+      - {key: unfreeze, label: Back to work, from: [frozen], to: in_work}
+      - key: release
+        label: Release
+        from: [frozen]
+        to: released
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: in_work}
+      - {key: make_obsolete, label: Make obsolete, from: [released], to: obsolete, min_role: reviewer, comment_required: true}
+
+  - key: document
+    label: Document release
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: frozen, label: Frozen, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: freeze, label: Freeze for review, from: [in_work], to: frozen}
+      - {key: unfreeze, label: Back to work, from: [frozen], to: in_work}
+      - key: release
+        label: Release
+        from: [frozen]
+        to: released
+        guards: [contained_items_released]
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: in_work}
+      - {key: make_obsolete, label: Make obsolete, from: [released], to: obsolete, min_role: reviewer, comment_required: true}
+
+  - key: evidence
+    label: Evidence lifecycle
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: in_review, label: In Review, category: review, frozen: true, color: yellow}
+      - {key: accepted, label: Accepted, category: released, frozen: true, released: true, color: green}
+      - {key: superseded, label: Superseded, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: submit, label: Submit for review, from: [in_work], to: in_review}
+      - {key: rework, label: Back to work, from: [in_review], to: in_work, comment_required: true}
+      - key: accept
+        label: Accept evidence
+        from: [in_review]
+        to: accepted
+        approval: {roles: [reviewer], count: 1, signature: true, allow_self_approval: false, reject_to: in_work}
+      - {key: supersede, label: Supersede, from: [accepted], to: superseded, min_role: reviewer, comment_required: true}
+
+  - key: test_case
+    label: Test case lifecycle
+    states:
+      - {key: draft, label: Draft, category: draft, initial: true, color: gray}
+      - {key: ready, label: Ready, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: mark_ready, label: Mark ready, from: [draft], to: ready, min_role: reviewer}
+      - {key: make_obsolete, label: Make obsolete, from: [ready], to: obsolete, min_role: reviewer}
+
+  - key: test_run
+    label: Test run lifecycle
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: in_progress, label: In Progress, category: in_progress, color: blue}
+      - {key: completed, label: Completed, category: closed, frozen: true, color: green}
+      - {key: aborted, label: Aborted, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [planned], to: in_progress}
+      - {key: complete, label: Complete, from: [in_progress], to: completed, guards: [all_records_executed]}
+      - {key: abort, label: Abort, from: [planned, in_progress], to: aborted, comment_required: true}
+
+  - key: problem_report
+    label: Problem report lifecycle
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: red}
+      - {key: in_analysis, label: In Analysis, category: in_progress, color: yellow}
+      - {key: resolved, label: Resolved, category: closed, color: green}
+      - {key: rejected, label: Rejected, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: analyse, label: Start analysis, from: [open], to: in_analysis}
+      - {key: resolve, label: Resolve, from: [in_analysis], to: resolved, comment_required: true}
+      - {key: reject, label: Reject, from: [open, in_analysis], to: rejected, min_role: reviewer, comment_required: true}
+      - {key: reopen, label: Reopen, from: [resolved], to: open}
+
+  - key: change_request
+    label: Change request lifecycle (ECR)
+    states:
+      - {key: submitted, label: Submitted, category: open, initial: true, color: gray}
+      - {key: in_analysis, label: In Analysis, category: in_progress, color: blue}
+      - {key: approved, label: Approved, category: released, frozen: true, released: true, color: green}
+      - {key: rejected, label: Rejected, category: closed, frozen: true, color: red}
+      - {key: closed, label: Closed, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: analyse, label: Start impact analysis, from: [submitted], to: in_analysis}
+      - key: approve
+        label: Approve change
+        from: [in_analysis]
+        to: approved
+        guards: [has_affected_items]
+        approval: {roles: [manager], count: 1, signature: true, reject_to: in_analysis}
+      - {key: reject, label: Reject change, from: [submitted, in_analysis], to: rejected, min_role: manager, comment_required: true}
+      - {key: close, label: Close, from: [approved], to: closed, min_role: manager}
+
+  - key: change_order
+    label: Change order lifecycle (ECO)
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: in_work, label: In Work, category: in_progress, implementation_open: true, color: blue}
+      - {key: in_approval, label: In Approval, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: cancelled, label: Cancelled, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: start_work, label: Start implementation, from: [planned], to: in_work, guards: [has_affected_items]}
+      - {key: submit, label: Submit for approval, from: [in_work], to: in_approval, guards: [affected_items_revised]}
+      - {key: back_to_work, label: Back to work, from: [in_approval], to: in_work, comment_required: true}
+      - key: release
+        label: Release change
+        from: [in_approval]
+        to: released
+        effects: [release_affected_items]
+        approval: {roles: [manager], count: 1, signature: true, reject_to: in_work}
+      - {key: cancel, label: Cancel, from: [planned, in_work], to: cancelled, min_role: manager, comment_required: true}
+
+  - key: simple
+    label: Active / Obsolete
+    states:
+      - {key: active, label: Active, category: draft, initial: true, color: blue}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: make_obsolete, label: Make obsolete, from: [active], to: obsolete, min_role: reviewer}
+      - {key: reactivate, label: Reactivate, from: [obsolete], to: active, min_role: reviewer}
+
+  - key: risk
+    label: Risk lifecycle
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: red}
+      - {key: mitigated, label: Mitigated, category: in_progress, color: yellow}
+      - {key: accepted, label: Accepted, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: mitigate, label: Mark mitigated, from: [open], to: mitigated}
+      - key: accept
+        label: Accept residual risk
+        from: [mitigated, open]
+        to: accepted
+        approval: {roles: [reviewer, manager], count: 1, signature: true}
+      - {key: reopen, label: Reopen, from: [accepted, mitigated], to: open, min_role: reviewer, comment_required: true}
+      - {key: obsolete, label: Make obsolete, from: [open, mitigated, accepted], to: obsolete, min_role: manager}
+
+  - key: release
+    label: Release plan
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: active, label: Active, category: in_progress, color: blue}
+      - {key: done, label: Done, category: closed, color: green}
+      - {key: cancelled, label: Cancelled, category: obsolete, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [planned], to: active}
+      - {key: finish, label: Finish, from: [active], to: done, min_role: manager}
+      - {key: replan, label: Back to planning, from: [active, done], to: planned, min_role: manager}
+      - {key: cancel, label: Cancel, from: [planned, active], to: cancelled, min_role: manager}
+
+  - key: task
+    label: Task
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: gray}
+      - {key: in_progress, label: In Progress, category: in_progress, color: blue}
+      - {key: done, label: Done, category: closed, color: green}
+      - {key: cancelled, label: Cancelled, category: obsolete, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [open], to: in_progress}
+      - {key: finish, label: Finish, from: [in_progress, open], to: done}
+      - {key: reopen, label: Reopen, from: [done, cancelled], to: open, comment_required: true}
+      - {key: cancel, label: Cancel, from: [open, in_progress], to: cancelled, min_role: manager, comment_required: true}
+
+# Labels of this information model in German (English labels are the keys; every label, description, hint,
+# option, state and transition of this template has an entry). The user interface falls back to English for
+# anything not listed.
+translations:
+  de:
+    "1 = certain detection ... 10 = undetectable": "1 = sichere Entdeckung … 10 = nicht entdeckbar"
+    "1 = no effect ... 10 = hazardous without warning": "1 = keine Auswirkung … 10 = gefährlich ohne Vorwarnung"
+    "1 = remote ... 10 = very high": "1 = unwahrscheinlich … 10 = sehr hoch"
+    "A controlled document assembled from items (like a live document).": "Ein gelenktes Dokument, zusammengesetzt aus Objekten (wie ein Live-Dokument)."
+    "A functional chain: the ordered functions, elements and interfaces through which a customer function is delivered — an energy, signal, information or material flow, or an operation.": "Eine Wirkkette: die geordneten Funktionen, Elemente und Schnittstellen, über die eine Kundenfunktion geliefert wird — ein Energie-, Signal-, Informations- oder Materialfluss oder ein Bedienablauf."
+    "A logical or physical element realises a function (RFLP).": "Ein logisches oder physisches Element realisiert eine Funktion (RFLP)."
+    "A lower-level requirement is derived from a higher-level one.": "Eine Anforderung niedrigerer Ebene ist aus einer höheren abgeleitet."
+    "A piece of evidence that a requirement is met — test report, analysis or similarity statement. It is accepted only after review by a second person with an electronic signature.": "Ein Beleg dafür, dass eine Anforderung erfüllt ist — Prüfbericht, Analyse oder Ähnlichkeitserklärung. Er wird erst nach Prüfung durch eine zweite Person mit elektronischer Signatur akzeptiert."
+    "A planned release, milestone or iteration with a time frame; requirements, changes and test runs are planned into it.": "Ein geplantes Release, ein Meilenstein oder eine Iteration mit Zeitrahmen; Anforderungen, Änderungen und Testläufe werden darin eingeplant."
+    "A product configuration — the selection of features one customer order or offer is built on.": "Eine Produktkonfiguration — die Auswahl an Merkmalen, auf der ein Kundenauftrag oder ein Angebot beruht."
+    "A requirement, design element, test or piece of evidence that reduces a risk.": "Eine Anforderung, ein Designelement, ein Test oder ein Nachweis, der ein Risiko mindert."
+    "A scheduled piece of work (work package) with dates, progress and dependencies — shown in the timeline.": "Eine terminierte Arbeit (Arbeitspaket) mit Terminen, Fortschritt und Abhängigkeiten — im Zeitplan angezeigt."
+    "A step of a functional chain — a function, element or interface, in order.": "Ein Schritt einer Wirkkette — eine Funktion, ein Element oder eine Schnittstelle, in Reihenfolge."
+    "A view of the architecture: elements, functions, interfaces and requirements of this project, placed on a canvas. The elements stay items of the project — a diagram shows them, it does not own them, and a relationship drawn here is a real link.": "Eine Sicht auf die Architektur: Elemente, Funktionen, Schnittstellen und Anforderungen dieses Projekts, auf einer Zeichenfläche angeordnet. Die Elemente bleiben Objekte des Projekts — ein Diagramm zeigt sie, es besitzt sie nicht, und eine hier gezeichnete Beziehung ist eine echte Verknüpfung."
+    "Abort": "Abbrechen"
+    "Aborted": "Abgebrochen"
+    "Accept evidence": "Nachweis akzeptieren"
+    "Accept residual risk": "Restrisiko akzeptieren"
+    "Acceptance": "Abnahme"
+    "Accepted": "Akzeptiert"
+    "Accepted by the certifying body": "Von der Zertifizierungsstelle akzeptiert"
+    "Action": "Aktion"
+    "Active": "Aktiv"
+    "Active / Obsolete": "Aktiv / Obsolet"
+    "Add": "Hinzufügen"
+    "Key of the specification whose test cases are selected": "Schlüssel der Spezifikation, deren Testfälle ausgewählt werden"
+    "Key/value pairs of this run, e.g. OS = Linux": "Schlüssel/Wert-Paare dieses Laufs, z. B. OS = Linux"
+    "Optional: freeze on this baseline (its id)": "Optional: auf diese Baseline einfrieren (ihre ID)"
+    "Parameters": "Parameter"
+    "Properties and selection rule for new test runs.": "Eigenschaften und Auswahlregel für neue Testläufe."
+    "Query language, e.g. type:test_case state:ready": "Abfragesprache, z. B. type:test_case state:ready"
+    "Regression": "Regression"
+    "Run kind": "Art des Laufs"
+    "Selection query": "Auswahlabfrage"
+    "Smoke": "Smoke-Test"
+    "Specification baseline": "Baseline der Spezifikation"
+    "Test Run Template": "Testlauf-Vorlage"
+    "The template a test run was created from; the runs of one template form its group.": "Die Vorlage, aus der ein Testlauf erstellt wurde; die Läufe einer Vorlage bilden ihre Gruppe."
+    "affected by": "betroffen von"
+    "affects": "betrifft"
+    "allocated to / satisfied by": "zugeordnet zu / erfüllt durch"
+    "Allocation — the element or function satisfies the requirement.": "Zuordnung — das Element oder die Funktion erfüllt die Anforderung."
+    "Alternative": "Alternativ"
+    "Analysis": "Analyse"
+    "Analysis report": "Analysebericht"
+    "Approve": "Freigeben"
+    "Approve change": "Änderung genehmigen"
+    "Approved": "Freigegeben"
+    "Architecture Diagram": "Architekturdiagramm"
+    "Australia": "Australien"
+    "Authorised implementation of a change; releases the revised items (ECO/ECN).": "Genehmigte Umsetzung einer Änderung; gibt die revisionierten Objekte frei (ECO/ECN)."
+    "Automated": "Automatisiert"
+    "Automation ID": "Automatisierungs-ID"
+    "Available effort in the unit of the estimates": "Verfügbarer Aufwand in der Einheit der Schätzungen"
+    "Back to draft": "Zurück zum Entwurf"
+    "Back to planning": "Zurück zur Planung"
+    "Back to work": "Zurück in Arbeit"
+    "based on": "basiert auf"
+    "basis for": "Grundlage für"
+    "Cad model": "CAD-Modell"
+    "Cancel": "Abbrechen"
+    "Cancelled": "Abgebrochen"
+    "Capacity": "Kapazität"
+    "Cause": "Ursache"
+    "Certificate": "Zertifikat"
+    "Chain kind": "Wirkkettenart"
+    "Chain owner": "Verantwortlich (Wirkkette)"
+    "Change Order": "Änderungsauftrag"
+    "Change order lifecycle (ECO)": "Lebenszyklus Änderungsauftrag (ECO)"
+    "Change Request": "Änderungsantrag"
+    "Change request lifecycle (ECR)": "Lebenszyklus Änderungsantrag (ECR)"
+    "Chapter heading inside a specification.": "Kapitelüberschrift in einer Spezifikation."
+    "Child group": "Untergruppe"
+    "Classification": "Klassifizierung"
+    "Clause": "Abschnitt"
+    "Clause, section or annex, e.g. 5.2.3": "Abschnitt, Kapitel oder Anhang, z. B. 5.2.3"
+    "Close": "Schließen"
+    "Closed": "Geschlossen"
+    "Code": "Code"
+    "Complete": "Abschließen"
+    "Completed": "Abgeschlossen"
+    "Compliance Evidence": "Zulassungsnachweis"
+    "Compliance matrix": "Compliance-Matrix"
+    "Compliance method": "Nachweisverfahren"
+    "Compliance Requirement": "Konformitätsanforderung"
+    "Component": "Komponente"
+    "Concept": "Konzept"
+    "Confidential": "Vertraulich"
+    "Configurable characteristic of the product line (feature model) — platform, market, option.": "Konfigurierbare Eigenschaft der Produktlinie (Merkmalmodell) — Plattform, Markt, Option."
+    "Configuration": "Konfiguration"
+    "connected by": "verbunden durch"
+    "connects": "verbindet"
+    "Constraint": "Randbedingung"
+    "contained in": "enthalten in"
+    "contains": "enthält"
+    "Controlled file — drawing, CAD model, datasheet, certificate, report.": "Gelenkte Datei — Zeichnung, CAD-Modell, Datenblatt, Zertifikat, Bericht."
+    "Cost reduction": "Kostensenkung"
+    "Could": "Kann"
+    "Critical": "Kritisch"
+    "Customer": "Kunde"
+    "Customer function": "Kundenfunktion"
+    "Customer request": "Kundenwunsch"
+    "Customer, market study, request for proposal, ...": "Kunde, Marktstudie, Ausschreibung, …"
+    "Data": "Daten"
+    "Datasheet": "Datenblatt"
+    "Decision": "Entscheidung"
+    "Decision per element — develop new, modify, reuse unchanged, standard part or buy.": "Entscheidung je Element — neu entwickeln, ändern, unverändert wiederverwenden, Normteil oder Zukauf."
+    "Declaration of conformity": "Konformitätserklärung"
+    "Decomposition": "Zerlegung"
+    "Defect": "Fehler"
+    "created from": "erstellt aus"
+    "delivered by": "geliefert von"
+    "delivers": "liefert"
+    "demonstrated by": "nachgewiesen durch"
+    "demonstrates": "weist nach"
+    "Demonstration": "Demonstration"
+    "Dependency type": "Abhängigkeitstyp"
+    "depends on": "hängt ab von"
+    "derives from": "abgeleitet von"
+    "Detection (D)": "Entdeckung (E)"
+    "Detection after mitigation": "Entdeckung nach Maßnahmen"
+    "Diagram": "Diagramm"
+    "Discipline": "Disziplin"
+    "Disciplines": "Disziplinen"
+    "Document": "Dokument"
+    "Document kind": "Dokumentart"
+    "Document release": "Dokumentfreigabe"
+    "documented by": "dokumentiert durch"
+    "documents": "dokumentiert"
+    "Done": "Erledigt"
+    "Draft": "Entwurf"
+    "Drawing": "Zeichnung"
+    "Due": "Fällig"
+    "e.g. takes the signal in, filters it, switches the output": "z. B. nimmt das Signal auf, filtert es, schaltet den Ausgang"
+    "Effect": "Auswirkung"
+    "Effective from": "Gültig ab"
+    "Effective until": "Gültig bis"
+    "Effort in hours or story points, as agreed in the project": "Aufwand in Stunden oder Story Points, wie im Projekt vereinbart"
+    "Effort in hours — used for the resource load and compared with the recorded time": "Aufwand in Stunden — für die Ressourcenauslastung und den Vergleich mit der erfassten Zeit"
+    "Electrical": "Elektrisch"
+    "Electrical safety": "Elektrische Sicherheit"
+    "Electromagnetic compatibility": "Elektromagnetische Verträglichkeit"
+    "EMC": "EMV"
+    "Endurance": "Dauerprüfung"
+    "Energy": "Energie"
+    "Energy efficiency": "Energieeffizienz"
+    "Environment and materials": "Umwelt und Werkstoffe"
+    "Environmental": "Umwelt"
+    "escalates to": "eskaliert zu"
+    "Estimate": "Schätzung"
+    "EU": "EU"
+    "Evidence demonstrates that a requirement is met.": "Ein Nachweis belegt, dass eine Anforderung erfüllt ist."
+    "Evidence kind": "Nachweisart"
+    "Evidence lifecycle": "Lebenszyklus Nachweis"
+    "excluded by": "ausgeschlossen durch"
+    "excludes": "schließt aus"
+    "Execution of a set of test cases against a test sample, configuration or baseline.": "Ausführung einer Menge von Testfällen gegen ein Prüfmuster, eine Konfiguration oder eine Baseline."
+    "Expected result": "Erwartetes Ergebnis"
+    "External reference": "Externe Referenz"
+    "Failure mode / hazard": "Fehlerart / Gefährdung"
+    "Feature": "Merkmal"
+    "Feature codes": "Merkmalscodes"
+    "Feature constraint — selecting the source requires the target.": "Merkmalsbedingung — die Auswahl der Quelle erfordert das Ziel."
+    "Feature constraint — source and target cannot be selected together.": "Merkmalsbedingung — Quelle und Ziel können nicht gemeinsam gewählt werden."
+    "Find number": "Positionsnummer"
+    "Finish": "Ende"
+    "Finish-to-finish": "Ende-Ende"
+    "Finish-to-start": "Ende-Anfang"
+    "Fire behaviour": "Brandverhalten"
+    "Fluid": "Fluid"
+    "Found in": "Gefunden in"
+    "Free": "Frei"
+    "Freeze for review": "Zur Prüfung einfrieren"
+    "Frozen": "Eingefroren"
+    "Function": "Funktion"
+    "Function kind": "Funktionsart"
+    "Function owner": "Verantwortlich (Funktion)"
+    "Functional": "Funktional"
+    "Functional Chain": "Wirkkette"
+    "Goal": "Ziel"
+    "Hardware": "Hardware"
+    "has risk": "hat Risiko"
+    "Hazard or failure mode rated by severity, occurrence and detection (FMEA); mitigated by requirements, tests and evidence.": "Gefährdung oder Fehlerart, bewertet nach Bedeutung, Auftreten und Entdeckung (FMEA); gemindert durch Anforderungen, Tests und Nachweise."
+    "Heading": "Überschrift"
+    "High": "Hoch"
+    "Hil": "HiL"
+    "How a requirement, function or element is verified — physical test, simulation, analysis or inspection.": "Wie eine Anforderung, eine Funktion oder ein Element verifiziert wird — physischer Test, Simulation, Analyse oder Inspektion."
+    "How the child features combine — alternative = exactly one, or = at least one.": "Wie sich die Untermerkmale kombinieren — alternativ = genau eines, oder = mindestens eines."
+    "ID in PDM/CAD or another system": "ID im PDM/CAD oder einem anderen System"
+    "Identifier used in applicability expressions, e.g. OUTDOOR": "Kennung für Anwendbarkeitsausdrücke, z. B. OUTDOOR"
+    "Impact analysis": "Auswirkungsanalyse"
+    "Implementation plan": "Umsetzungsplan"
+    "implemented by": "umgesetzt durch"
+    "implements": "setzt um"
+    "Improvement": "Verbesserung"
+    "In Analysis": "In Analyse"
+    "In Approval": "In Genehmigung"
+    "In development": "In Entwicklung"
+    "In Progress": "In Bearbeitung"
+    "In Review": "In Prüfung"
+    "In Work": "In Arbeit"
+    "Information": "Information"
+    "Ingress protection": "Schutzart (Eindringschutz)"
+    "Inspection": "Inspektion"
+    "Inspection report": "Inspektionsbericht"
+    "Integration": "Integration"
+    "Interface": "Schnittstelle"
+    "Interface kind": "Schnittstellenart"
+    "Internal": "Intern"
+    "Internal structure and interfaces": "Innere Struktur und Schnittstellen"
+    "involved in": "beteiligt an"
+    "involves": "umfasst"
+    "Items that a problem, request or order touches (affected / solution items).": "Objekte, die eine Meldung, ein Antrag oder ein Auftrag berührt (betroffene / Lösungsobjekte)."
+    "Iteration / sprint": "Iteration / Sprint"
+    "Japan": "Japan"
+    "Jurisdiction": "Rechtsraum"
+    "Key of the configuration under test": "Schlüssel der geprüften Konfiguration"
+    "Kg": "kg"
+    "Kind": "Art"
+    "L": "l"
+    "Lag (working days)": "Zeitabstand (Arbeitstage)"
+    "Level": "Ebene"
+    "Logical": "Logisch"
+    "Logical or physical building block — product, system, subsystem, module or component.": "Logischer oder physischer Baustein — Produkt, System, Subsystem, Modul oder Komponente."
+    "Low": "Niedrig"
+    "M": "m"
+    "Major": "Groß"
+    "Make obsolete": "Obsolet setzen"
+    "Mandatory": "Verpflichtend"
+    "Manual": "Manuell"
+    "Mark mitigated": "Als gemindert markieren"
+    "Mark ready": "Als bereit markieren"
+    "Market": "Markt"
+    "Market-specific rule": "Marktspezifische Vorschrift"
+    "Material": "Material"
+    "Maturity (In Work / Frozen / Released)": "Reifegrad (In Arbeit / Eingefroren / Freigegeben)"
+    "Maturity of the function as a building block on the shelf — pre-certified means its evidence can be reused": "Reifegrad der Funktion als Baustein im Regal — vorzertifiziert heißt: ihre Nachweise können wiederverwendet werden"
+    "Means of compliance planned for this requirement": "Für diese Anforderung geplantes Nachweisverfahren"
+    "Mechanical": "Mechanisch"
+    "Mechanical, electrical, data or software interface between elements.": "Mechanische, elektrische, Daten- oder Softwareschnittstelle zwischen Elementen."
+    "Mechatronic": "Mechatronisch"
+    "Medium": "Mittel"
+    "Method": "Methode"
+    "Milestone": "Meilenstein"
+    "Minor": "Klein"
+    "Mitigated": "Gemindert"
+    "mitigated by": "gemindert durch"
+    "mitigates": "mindert"
+    "Mitigation": "Maßnahme"
+    "Modified": "Geändert"
+    "Module": "Modul"
+    "Module specification": "Modulspezifikation"
+    "Must": "Muss"
+    "Need of a customer, market or other stakeholder — the problem space. Requirements of a market or standard are modelled as compliance requirements.": "Bedarf eines Kunden, eines Marktes oder eines anderen Stakeholders — die Problemstellung. Anforderungen eines Marktes oder einer Norm werden als Konformitätsanforderungen abgebildet."
+    "New": "Neu"
+    "Nodes and edges with their places on the canvas": "Knoten und Kanten mit ihren Positionen auf der Zeichenfläche"
+    "None": "Keine"
+    "North America": "Nordamerika"
+    "Not submitted": "Nicht eingereicht"
+    "Number of physical tests (samples, laboratory slots) one execution costs — 0 for simulation, analysis or inspection": "Anzahl physischer Tests (Muster, Laborplätze), die eine Durchführung kostet — 0 bei Simulation, Analyse oder Inspektion"
+    "Observed problem or deviation (CMII problem report).": "Beobachtetes Problem oder Abweichung (CMII-Problemmeldung)."
+    "Obsolescence": "Obsoleszenz"
+    "Obsolete": "Obsolet"
+    "Occurrence (O)": "Auftreten (A)"
+    "Occurrence after mitigation": "Auftreten nach Maßnahmen"
+    "offered on": "angeboten auf"
+    "Offering": "Angebotsform"
+    "offers": "bietet an"
+    "Open": "Offen"
+    "Operation": "Bedienung"
+    "Option": "Option"
+    "Optional": "Optional"
+    "Or": "Oder"
+    "Ordered hierarchy — document outline, product decomposition (with quantity) and feature tree.": "Geordnete Hierarchie — Dokumentgliederung, Produktzerlegung (mit Menge) und Merkmalbaum."
+    "Other": "Sonstige"
+    "Part number": "Teilenummer"
+    "part of": "Teil von"
+    "Pcs": "Stk."
+    "Performance": "Leistung"
+    "Perspective": "Perspektive"
+    "Physical": "Physisch"
+    "Physical test": "Physischer Test"
+    "Physical tests per execution": "Physische Tests je Durchführung"
+    "Physical/deployment": "Physisch/Verteilung"
+    "Plan hierarchy — an iteration or milestone belongs to a release.": "Planhierarchie — eine Iteration oder ein Meilenstein gehört zu einem Release."
+    "Planned": "Geplant"
+    "Planned date": "Geplanter Termin"
+    "planned in": "geplant in"
+    "Planned release": "Geplantes Release"
+    "plans": "plant"
+    "Platform": "Plattform"
+    "Platform the configuration is built on": "Plattform, auf der die Konfiguration aufbaut"
+    "Position in the chain": "Position in der Wirkkette"
+    "Pre-certified": "Vorzertifiziert"
+    "Preconditions": "Vorbedingungen"
+    "Premium": "Premium"
+    "Priority": "Priorität"
+    "Problem Report": "Problemmeldung"
+    "Problem report lifecycle": "Lebenszyklus Problemmeldung"
+    "Product": "Produkt"
+    "Product cybersecurity": "Cybersicherheit des Produkts"
+    "Progress (%)": "Fortschritt (%)"
+    "Proposed change with impact analysis and decision (ECR).": "Vorgeschlagene Änderung mit Auswirkungsanalyse und Entscheidung (ECR)."
+    "Public": "Öffentlich"
+    "Purchased": "Zukauf"
+    "Quantity": "Menge"
+    "Radio": "Funk"
+    "Radio equipment": "Funkanlagen"
+    "raised from": "entstanden aus"
+    "Rationale": "Begründung"
+    "Reactivate": "Reaktivieren"
+    "Ready": "Bereit"
+    "realized by": "realisiert durch"
+    "realizes": "realisiert"
+    "Reason": "Grund"
+    "refined by": "verfeinert durch"
+    "Regulation": "Vorschrift"
+    "Regulatory": "Regulatorisch"
+    "Reject": "Ablehnen"
+    "Reject change": "Änderung ablehnen"
+    "Rejected": "Abgelehnt"
+    "related to": "bezogen auf"
+    "relates to": "bezieht sich auf"
+    "Release": "Release"
+    "Release change": "Änderung freigeben"
+    "Release plan": "Releaseplan"
+    "Released": "Freigegeben"
+    "Reopen": "Wieder öffnen"
+    "Report": "Bericht"
+    "Report date": "Berichtsdatum"
+    "Report number": "Berichtsnummer"
+    "required by": "erforderlich für"
+    "required for": "Voraussetzung für"
+    "Requirement allocated to a subsystem, module or component.": "Anforderung, die einem Subsystem, Modul oder einer Komponente zugeordnet ist."
+    "Requirement lifecycle": "Lebenszyklus Anforderung"
+    "Requirement of a market, standard or authority — regulation, clause and means of compliance. Evidence demonstrates it.": "Anforderung eines Marktes, einer Norm oder einer Behörde — Vorschrift, Abschnitt und Nachweisverfahren. Ein Nachweis belegt sie."
+    "Requirements allocation": "Anforderungszuordnung"
+    "requires": "erfordert"
+    "Residual risk level": "Restrisikostufe"
+    "Residual RPN": "Rest-RPZ"
+    "Resolve": "Lösen"
+    "Resolved": "Gelöst"
+    "Reuse strategy": "Wiederverwendungsstrategie"
+    "Reused": "Wiederverwendet"
+    "Review": "Prüfung"
+    "Revise": "Revisionieren"
+    "Risk": "Risiko"
+    "risk for": "Risiko für"
+    "Risk level": "Risikostufe"
+    "Risk lifecycle": "Lebenszyklus Risiko"
+    "Risk priority number (RPN)": "Risikoprioritätszahl (RPZ)"
+    "Role in the chain": "Rolle in der Wirkkette"
+    "Safety": "Sicherheit"
+    "Safety relevant": "Sicherheitsrelevant"
+    "satisfies": "erfüllt"
+    "Schedule dependency in the timeline — by default the source starts when the target is finished.": "Terminabhängigkeit im Zeitplan — standardmäßig beginnt die Quelle, wenn das Ziel beendet ist."
+    "Security": "Security"
+    "Selected features": "Gewählte Merkmale"
+    "Set": "Satz"
+    "Severity": "Bedeutung"
+    "Severity (S)": "Bedeutung (B)"
+    "Severity after mitigation": "Bedeutung nach Maßnahmen"
+    "Shelf status": "Regalstatus"
+    "Shelf — a function is offered on a feature (platform, offer level, option) as standard, option or premium. No link means not offered.": "Regal — eine Funktion wird auf einem Merkmal (Plattform, Ausstattungsstufe, Option) als Standard, Option oder Premium angeboten. Keine Verknüpfung bedeutet: nicht angeboten."
+    "Should": "Soll"
+    "Signal": "Signal"
+    "Similarity": "Ähnlichkeit"
+    "Similarity statement": "Ähnlichkeitserklärung"
+    "Simulation": "Simulation"
+    "Software": "Software"
+    "Source": "Quelle"
+    "Specification": "Spezifikation"
+    "Stakeholder Requirement": "Stakeholder-Anforderung"
+    "Stakeholder specification": "Stakeholder-Spezifikation"
+    "Standard": "Standard"
+    "Standardized": "Standardisiert"
+    "Start": "Beginn"
+    "Start analysis": "Analyse beginnen"
+    "Start impact analysis": "Auswirkungsanalyse beginnen"
+    "Start implementation": "Umsetzung beginnen"
+    "Start-to-finish": "Anfang-Ende"
+    "Start-to-start": "Anfang-Anfang"
+    "Step": "Schritt"
+    "Step-by-step actions with expected results; executed one by one in test runs": "Schrittweise Aktionen mit erwarteten Ergebnissen; in Testläufen einzeln ausgeführt"
+    "Steps (free text)": "Schritte (Freitext)"
+    "Submission status": "Einreichungsstatus"
+    "Submit for approval": "Zur Genehmigung einreichen"
+    "Submit for review": "Zur Prüfung einreichen"
+    "Submitted": "Eingereicht"
+    "Subsystem": "Subsystem"
+    "Subsystem / Module Requirement": "Subsystem-/Modulanforderung"
+    "Summary": "Zusammenfassung"
+    "Supersede": "Ersetzen"
+    "Superseded": "Ersetzt"
+    "Supplier": "Lieferant"
+    "System": "System"
+    "System context": "Systemkontext"
+    "System Element": "Systemelement"
+    "System Requirement": "Systemanforderung"
+    "System specification": "Systemspezifikation"
+    "Task": "Aufgabe"
+    "Technical function": "Technische Funktion"
+    "Test": "Test"
+    "Test Case": "Testfall"
+    "Test case lifecycle": "Lebenszyklus Testfall"
+    "Test facility": "Prüfeinrichtung"
+    "Test kind": "Prüfart"
+    "Test level": "Teststufe"
+    "Test method": "Prüfmethode"
+    "Test name in CI results (e.g. JUnit classname.name)": "Testname in CI-Ergebnissen (z. B. JUnit classname.name)"
+    "Test report": "Prüfbericht"
+    "Test Run": "Testlauf"
+    "Test run lifecycle": "Lebenszyklus Testlauf"
+    "Test sample": "Prüfmuster"
+    "Test specification": "Testspezifikation"
+    "Test steps": "Testschritte"
+    "The customer function a functional chain delivers.": "Die Kundenfunktion, die eine Wirkkette liefert."
+    "The function, element, interface or functional chain a risk applies to.": "Die Funktion, das Element, die Schnittstelle oder die Wirkkette, auf die sich ein Risiko bezieht."
+    "The test case, test run or document an evidence rests on.": "Der Testfall, der Testlauf oder das Dokument, auf dem ein Nachweis beruht."
+    "Thermal": "Thermisch"
+    "UK": "Vereinigtes Königreich"
+    "Unit": "Einheit"
+    "Validation": "Validierung"
+    "Verification method": "Verifikationsmethode"
+    "Verified": "Verifiziert"
+    "template of": "Vorlage von"
+    "verified by": "verifiziert durch"
+    "verifies": "verifiziert"
+    "Viewpoint": "Sicht"
+    "Waiting time after the predecessor; negative = lead": "Wartezeit nach dem Vorgänger; negativ = Vorlauf"
+    "What the diagram is for. It suggests the element and relationship types, it does not restrict them.": "Wofür das Diagramm gedacht ist. Es schlägt Element- und Beziehungstypen vor, schränkt sie aber nicht ein."
+    "What the product does, independent of the solution (RFLP \"F\"). Customer functions are what the customer sees; technical functions realise them.": "Was das Produkt tut, unabhängig von der Lösung (RFLP „F“). Kundenfunktionen sieht der Kunde; technische Funktionen realisieren sie."
+    "What the system must do or be — solution-neutral and verifiable.": "Was das System leisten oder sein muss — lösungsneutral und prüfbar."
+    "Wont": "Nicht vorgesehen"
+    "Work planned into a release, milestone or iteration (planning does not change the item, so frozen items can be planned).": "In ein Release, einen Meilenstein oder eine Iteration eingeplante Arbeit (das Einplanen ändert das Objekt nicht, daher können auch eingefrorene Objekte eingeplant werden)."

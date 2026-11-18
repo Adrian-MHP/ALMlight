@@ -95,7 +95,7 @@ export function PlansPage() {
       <PageHeader title={tx("Plans")} subtitle={tx("Releases, iterations and milestones: planned work, capacity, progress and schedule status")}
         actions={
           <Group gap="xs">
-            <Button variant="default" component={Link} to={`/p/${key}/timeline`} leftSection={<IconTimeline size={16} />}>{tx("Timeline")}</Button>
+            {model.offers("timeline") && <Button variant="default" component={Link} to={`/p/${key}/timeline`} leftSection={<IconTimeline size={16} />}>{tx("Timeline")}</Button>}
             {can("contributor") && <Button leftSection={<IconPlus size={16} />} onClick={() => setCreating(true)} data-testid="new-release">{tx("New {type_label}", { type_label: tm(data.type_label) })}</Button>}
           </Group>
         } />

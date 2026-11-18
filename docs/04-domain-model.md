@@ -133,7 +133,13 @@ write new versions through the normal lifecycle rules and move the merge base fo
 ## 4.10 Verification and maturity
 
 - Test cases `verify` requirements, elements, functions or interfaces.
-- A test run holds **test records**: one result per test case, pinned to the executed test case version.
+- A test run holds **test records**: one result per test case. A record executes one test case version: the **pinned**
+  version (selected from a baseline, or frozen on request), else the version of its first result, else — while it has
+  no result — the head. Each record keeps its **provenance** (`source`: manual / query / document / baseline / import,
+  the specification and the baseline it came from) and its `position` in that specification
+  ([ADR-0037](adr/0037-test-run-selection-pinning-and-templates.md)).
+- A **test run template** is an item of its own type (`test_run_template`) with the run's properties, run parameters
+  (`keyvalue` field) and a selection rule; runs created from it are linked back with `created_from`.
 - Verification status of an item: `passed` (all latest results passed on current versions, no suspect link),
   `retest` (results outdated), `failed`, `not_run`, `none`. Variant-specific via the run's variant field.
 - **Maturity per element**: specified (allocated requirements released), realised (element released), verified

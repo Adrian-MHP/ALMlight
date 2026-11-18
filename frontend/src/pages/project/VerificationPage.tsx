@@ -1,29 +1,35 @@
 import { useState } from "react";
-import { ActionIcon, Alert, Badge, Button, Card, FileInput, Group, Select, SimpleGrid, Stack, Table, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
-import { IconDownload, IconPlus, IconUpload } from "@tabler/icons-react";
+import { useDebouncedValue } from "@mantine/hooks";
+import { Alert, Badge, Button, Card, FileInput, Group, Menu, Select, SimpleGrid, Stack, Table, Tabs, Text, TextInput } from "@mantine/core";
+import { IconChevronDown, IconPlus, IconUpload } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
-import { api, downloadUrl } from "@/api/client";
-import { useFeatureModel, useItems, useMaturity, useProjectMutation } from "@/api/hooks";
-import { ItemLink, MaturityDot, StateBadge } from "@/components/badges";
+import { api } from "@/api/client";
+import { useFeatureModel, useMaturity, useProjectMutation, useTestRuns } from "@/api/hooks";
+import { ItemLink, MaturityDot, StateKeyBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
+import { RunExportMenu, RunProgressBar } from "@/components/RunParts";
 import { fmtRelative } from "@/lib/format";
 import { ItemFormModal } from "./ItemFormModal";
 import { useProjectCtx } from "./ProjectLayout";
+import { CreateRunFromTemplate, TemplatesTab, useTemplatesEnabled } from "./RunTemplates";
 import { tx } from "@/lib/i18n";
 
 export function VerificationPage() {
   const { model } = useProjectCtx();
   const runType = model.config.semantics.test_run_type;
+  const templates = useTemplatesEnabled();
   return (
     <>
       <PageHeader title={tx("Verification")} subtitle={tx("Test runs, CI results and the maturity of every system element")} />
       <Tabs defaultValue="runs">
         <Tabs.List mb="md">
-          <Tabs.Tab value="runs">{tx("Test runs")}</Tabs.Tab>
+          <Tabs.Tab value="runs" data-testid="tab-runs">{tx("Test runs")}</Tabs.Tab>
+          {templates.type && <Tabs.Tab value="templates" data-testid="tab-templates">{tx("Templates")}</Tabs.Tab>}
           <Tabs.Tab value="maturity" data-testid="tab-maturity">{tx("Maturity")}</Tabs.Tab>
           <Tabs.Tab value="ci">{tx("CI import")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="runs">{runType && model.type(runType) ? <Runs runType={runType} /> : <Text c="dimmed">{tx("No test run type configured.")}</Text>}</Tabs.Panel>
+        {templates.type && <Tabs.Panel value="templates"><TemplatesTab templateType={templates.type} /></Tabs.Panel>}
         <Tabs.Panel value="maturity"><Maturity /></Tabs.Panel>
         <Tabs.Panel value="ci"><CiImport /></Tabs.Panel>
       </Tabs>
@@ -32,35 +38,74 @@ export function VerificationPage() {
 }
 
 function Runs({ runType }: { runType: string }) {
-  const { key, can } = useProjectCtx();
-  const { data } = useItems(key, { type: [runType], limit: 200, sort: "-updated" });
+  const { key, can, model } = useProjectCtx();
+  const [state, setState] = useState<string | null>(null);
+  const [variant, setVariant] = useState("");
+  const [search, setSearch] = useState("");
+  const [dSearch] = useDebouncedValue(search, 300);
+  const [dVariant] = useDebouncedValue(variant, 300);
+  const { data: runs = [] } = useTestRuns(key, { state: state ?? undefined, variant: dVariant || undefined, q: dSearch || undefined });
+  const kindOptions = model.type(runType)?.fields.find((f) => f.key === "run_kind")?.options ?? [];
   const [creating, setCreating] = useState(false);
+  const [fromTemplate, setFromTemplate] = useState(false);
+  const templates = useTemplatesEnabled();
+  const states = model.workflow(runType)?.states ?? [];
   return (
     <>
-      {can("contributor") && <Button leftSection={<IconPlus size={16} />} mb="md" onClick={() => setCreating(true)}>{tx("New test run")}</Button>}
+      <Group mb="md" align="flex-end" justify="space-between">
+        <Group align="flex-end" gap="xs">
+          <TextInput placeholder={tx("Search key, title, text…")} value={search} onChange={(e) => setSearch(e.currentTarget.value)} data-testid="runs-search" w={220} />
+          <Select placeholder={tx("any state")} clearable value={state} onChange={setState} data-testid="runs-state" w={160}
+            data={states.map((s) => ({ value: s.key, label: s.label }))} />
+          <TextInput placeholder={tx("Variant key")} value={variant} onChange={(e) => setVariant(e.currentTarget.value.toUpperCase())} w={120} />
+        </Group>
+        {can("contributor") && (templates.enabled ? (
+          <Menu position="bottom-end">
+            <Menu.Target><Button leftSection={<IconPlus size={16} />} rightSection={<IconChevronDown size={14} />} data-testid="new-run">{tx("New test run")}</Button></Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Item onClick={() => setCreating(true)} data-testid="new-run-empty">{tx("Empty run")}</Menu.Item>
+              <Menu.Item onClick={() => setFromTemplate(true)} data-testid="new-run-template">{tx("From template…")}</Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+        ) : <Button leftSection={<IconPlus size={16} />} onClick={() => setCreating(true)} data-testid="new-run">{tx("New test run")}</Button>)}
+      </Group>
       <Card withBorder padding={0}>
-        <Table>
-          <Table.Thead><Table.Tr><Table.Th>{tx("Run")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th>{tx("Build")}</Table.Th><Table.Th>{tx("Variant")}</Table.Th><Table.Th>{tx("Updated")}</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-          <Table.Tbody>
-            {data?.items.map((r) => (
-              <Table.Tr key={r.id}>
-                <Table.Td><ItemLink item={r} withTitle /></Table.Td>
-                <Table.Td><StateBadge item={r} /></Table.Td>
-                <Table.Td><Text size="sm">{(r.fields.build as string) ?? "–"}</Text></Table.Td>
-                <Table.Td><Text size="sm">{(r.fields.variant as string) ?? "–"}</Text></Table.Td>
-                <Table.Td><Text size="xs" c="dimmed">{fmtRelative(r.updated_at)}</Text></Table.Td>
-                <Table.Td ta="right">
-                  <Tooltip label={tx("Export JUnit XML")}>
-                    <ActionIcon variant="subtle" component="a" href={downloadUrl(`/projects/${key}/test-runs/${r.key}/export-junit`)}
-                      data-testid="export-junit" aria-label={tx("Export JUnit XML")}><IconDownload size={18} /></ActionIcon>
-                  </Tooltip>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
+        <Table.ScrollContainer minWidth={900}>
+          <Table data-testid="runs-table">
+            <Table.Thead><Table.Tr><Table.Th>{tx("Run")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th>{tx("Run kind")}</Table.Th><Table.Th>{tx("Template")}</Table.Th>
+              <Table.Th>{tx("Build")}</Table.Th><Table.Th>{tx("Variant")}</Table.Th><Table.Th w={210}>{tx("Progress")}</Table.Th><Table.Th ta="right">{tx("Pass rate")}</Table.Th>
+              <Table.Th>{tx("Updated")}</Table.Th><Table.Th /></Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {runs.map((r) => {
+                const verdicts = r.passed + r.failed + r.blocked;
+                const tpl = typeof r.template === "string" ? r.template : r.template?.key;
+                return (
+                  <Table.Tr key={r.key} data-testid={`run-row-${r.key}`}>
+                    <Table.Td><ItemLink item={r} withTitle /></Table.Td>
+                    <Table.Td><StateKeyBadge typeKey={runType} state={r.state} /></Table.Td>
+                    <Table.Td><Text size="sm">{r.run_kind ? <Badge size="xs" variant="light" color="indigo">{kindOptions.find((o) => o.key === r.run_kind)?.label ?? r.run_kind}</Badge> : "–"}</Text></Table.Td>
+                    <Table.Td>{tpl ? <ItemLink item={{ key: tpl }} /> : <Text size="sm">–</Text>}</Table.Td>
+                    <Table.Td><Text size="sm">{r.build ?? "–"}</Text></Table.Td>
+                    <Table.Td><Text size="sm">{r.variant ?? "–"}</Text></Table.Td>
+                    <Table.Td data-testid={`run-progress-${r.key}`}>
+                      <Group gap="xs" wrap="nowrap">
+                        <div style={{ flex: 1 }}><RunProgressBar total={r.total} passed={r.passed} failed={r.failed} blocked={r.blocked} skipped={r.skipped} size="sm" /></div>
+                        <Text size="xs" style={{ whiteSpace: "nowrap" }}>{r.executed}/{r.total}</Text>
+                      </Group>
+                    </Table.Td>
+                    <Table.Td ta="right"><Text size="sm">{verdicts ? `${Math.round((100 * r.passed) / verdicts)} %` : "–"}</Text></Table.Td>
+                    <Table.Td><Text size="xs" c="dimmed">{fmtRelative(r.updated_at)}</Text></Table.Td>
+                    <Table.Td ta="right"><RunExportMenu projectKey={key} runKey={r.key} compact /></Table.Td>
+                  </Table.Tr>
+                );
+              })}
+              {runs.length === 0 && <Table.Tr><Table.Td colSpan={10}><Text c="dimmed" ta="center" py="md">{tx("No runs yet.")}</Text></Table.Td></Table.Tr>}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       </Card>
       <ItemFormModal opened={creating} onClose={() => setCreating(false)} defaultType={runType} types={[runType]} />
+      <CreateRunFromTemplate opened={fromTemplate} onClose={() => setFromTemplate(false)} />
     </>
   );
 }

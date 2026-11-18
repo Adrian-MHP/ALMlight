@@ -54,7 +54,7 @@ export function LinksTab({ item }: { item: ItemDetail }) {
                     <Table.Td w={80}>
                       {can("contributor") && (
                         <Group gap={2} wrap="nowrap" justify="flex-end">
-                          {l.suspect && (
+                          {l.suspect && can(lt?.confirm_min_role ?? "contributor") && (
                             <Tooltip label={tx("Reviewed — the link is still valid")}>
                               <ActionIcon variant="subtle" color="green" onClick={() => confirm.mutate(l.id)} data-testid="confirm-link"><IconCheck size={16} /></ActionIcon>
                             </Tooltip>

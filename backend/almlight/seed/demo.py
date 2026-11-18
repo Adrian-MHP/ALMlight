@@ -548,6 +548,34 @@ def seed_demo(db: Session) -> None:
                             comment="Wall thickness 2.5 mm for IP67")
     files.checkout(db, project, alex, housing, step["id"], "Adding the M20 thread for the EMC cable gland")
 
+    # --- test runs from a test specification: baseline, pinned run, template, an outdated record ----------
+    # A test specification collects existing test cases; a baseline freezes it; a test case changed afterwards shows
+    # as "outdated" on the pinned record; a run template carries the selection rule (ADR-0037).
+    from almlight.modules.verification import templates as run_templates
+    from almlight.modules.verification.schemas import FromTemplateIn
+
+    test_spec = new("specification", "Test Specification — Transmitter verification", by=rita,
+                    fields={"doc_kind": "test_specification"})
+    for key in ("range", "accuracy", "analog", "hart", "temp"):
+        link("contains", test_spec, tcs[key])
+    test_baseline = baselines.create_baseline(db, project, rita, name="Test specification v1", scope_root=test_spec,
+                                              description="The test cases of the first verification campaign")
+    items.revise_item(db, project, rita, tcs["hart"], change_note="Revise the procedure")  # after the baseline
+    items.update_item(db, project, alex, tcs["hart"], items.ContentChange(
+        description="Check the HART handshake after a loop-power cycle and add a timeout of 500 ms to the procedure."),
+        change_note="Add the handshake timeout")
+    template = new("test_run_template", "Regression run — transmitter test specification", by=rita,
+                   fields={"run_kind": "regression", "environment": "Lab A", "build": "FW 1.3.0",
+                           "selection_document": test_spec.key})
+    created = run_templates.instantiate(db, project, alex, FromTemplateIn(
+        template=template.key, title="Regression run 1 (pinned to test specification v1)",
+        baseline=str(test_baseline.id), start=True))
+    pinned_run = items.get_item(db, project, created["run"]["key"])
+    for record, tc in verification.records_of(db, pinned_run):
+        if tc.id in (tcs["range"].id, tcs["accuracy"].id):
+            verification.set_result(db, project, alex, pinned_run, record.id, result="passed",
+                                    duration_ms=(20 if tc.id == tcs["range"].id else 45) * 60_000)
+
     # --- collaboration: rita watches the system specification, alex mentions her ---------------------
     from almlight.modules.notifications import service as notifications
     from almlight.modules.queries.models import SavedQuery

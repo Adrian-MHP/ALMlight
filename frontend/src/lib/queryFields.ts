@@ -45,6 +45,7 @@ export function queryFields(model: Model, opts: { users: UserRef[]; releases: QO
     { id: "title", label: tx("Title"), kind: "text", group: tx("Common") },
     { id: "text", label: tx("Text"), kind: "text", group: tx("Common") },
     { id: "key", label: tx("Key"), kind: "enum", group: tx("Common"), free: true, options: [] },
+    { id: "document", label: tx("Contained in document"), kind: "enum", group: tx("Common"), free: true, options: [] },
     { id: "created", label: tx("Created"), kind: "date", group: tx("Dates & people") },
     { id: "updated", label: tx("Updated"), kind: "date", group: tx("Dates & people") },
     { id: "author", label: tx("Created by"), kind: "user", group: tx("Dates & people"), options: userOptions },
@@ -71,7 +72,7 @@ export function queryFields(model: Model, opts: { users: UserRef[]; releases: QO
   const seen = new Set<string>();
   for (const t of types) {
     for (const f of t.fields) {
-      if (f.type === "steps" || f.type === "diagram" || seen.has(f.key)) continue;  // nothing to compare against
+      if (f.type === "steps" || f.type === "diagram" || f.type === "keyvalue" || seen.has(f.key)) continue;  // nothing to compare against
       seen.add(f.key);
       const kind = KIND_OF[f.type] ?? "text";
       const options = kind === "user" ? userOptions

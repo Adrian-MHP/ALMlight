@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight import PRODUCT, __version__
+from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
@@ -199,6 +200,7 @@ def build_reqif(db: Session, project: Project, root: Item | None = None) -> tupl
                     _sub(_sub(ev, "VALUES"), "ENUM-VALUE-REF").text = vid
             else:
                 _string_value(values, attr_ids[(it.type_key, f.key)],
+                              keyvalue_text(v) if f.type == "keyvalue" else
                               ", ".join(map(str, v)) if isinstance(v, list) else str(v))
 
     relations = _sub(content, "SPEC-RELATIONS")

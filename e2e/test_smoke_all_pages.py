@@ -64,3 +64,45 @@ def test_all_pages_and_tabs_load_cleanly(page: Page, browser: Browser):
         _settle(other)
         ctx.close()
     assert not problems, "\n".join(problems)
+
+
+def test_function_orientation_pages_load_cleanly(page: Page, browser: Browser):
+    """The three function-orientation pages (evidence reuse, functional chains, the shelf) on the fictional NIM demo
+    project in every state, in the generic project where they are not enabled, and on a phone in German and in dark
+    mode."""
+    problems: list[str] = []
+    de_ctx = browser.new_context(base_url=BASE_URL, viewport={"width": 1440, "height": 900}, locale="de-DE")
+    de = de_ctx.new_page()
+    _watch(de, problems)
+    login(de, "ines", DEMO_PW)  # German interface (the browser asks for German)
+    nim = ["/p/NIM", "/p/NIM/evidence", "/p/NIM/evidence?variant=VAR-3", "/p/NIM/evidence?variant=VAR-5",
+           "/p/NIM/evidence?variant=VAR-7", "/p/NIM/evidence?mode=free", "/p/NIM/evidence?mode=free&sel=PRO,PLATFORM",
+           "/p/NIM/evidence?mode=free&sel=OUTDOOR", "/p/NIM/chains", "/p/NIM/chains?variant=VAR-3", "/p/NIM/chains/FC-1",
+           "/p/NIM/chains/FC-2", "/p/NIM/chains/FC-3", "/p/NIM/chains/FC-4", "/p/NIM/chains/FC-1?variant=VAR-5",
+           "/p/NIM/chains/FC-3?variant=VAR-1", "/p/NIM/shelf", "/p/NIM/items/FC-1", "/p/NIM/items/EV-3",
+           "/p/NIM/items/CMP-4", "/p/NIM/variants", "/p/NIM/traceability", "/p/NIM/verification"]
+    for route in nim:
+        de.goto(route)
+        _settle(de)
+        for tab in de.locator("main").get_by_role("tab").all():
+            tab.click()
+            _settle(de)
+    de_ctx.close()
+    other = browser.new_context(base_url=BASE_URL, viewport={"width": 1440, "height": 900}, locale="en-US")
+    en = other.new_page()
+    _watch(en, problems)
+    login(en, "alex", DEMO_PW)  # the generic project binds none of the three views
+    for route in ("/p/DEMO/evidence", "/p/DEMO/chains", "/p/DEMO/chains/FC-1", "/p/DEMO/shelf"):
+        en.goto(route)
+        _settle(en)
+    other.close()
+    for scheme, viewport in (("light", {"width": 390, "height": 844}), ("dark", {"width": 1440, "height": 900})):
+        ctx = browser.new_context(base_url=BASE_URL, viewport=viewport, color_scheme=scheme, locale="de-DE")
+        phone = ctx.new_page()
+        _watch(phone, problems)
+        login(phone, "mona", DEMO_PW)
+        for route in ("/p/NIM/evidence?variant=VAR-3", "/p/NIM/chains", "/p/NIM/chains/FC-1", "/p/NIM/shelf"):
+            phone.goto(route)
+            _settle(phone)
+        ctx.close()
+    assert not problems, "\n".join(problems)

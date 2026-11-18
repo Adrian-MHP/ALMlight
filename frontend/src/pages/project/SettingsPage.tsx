@@ -199,7 +199,7 @@ function InformationModel() {
 }
 
 function IntegrationsView() {
-  const { key } = useProjectCtx();
+  const { key, model } = useProjectCtx();
   const data = useIntegrations(key).data;
   const [secret, setSecret] = useState<{ system: string; secret: string; endpoint: string } | null>(null);
   const [hookUrl, setHookUrl] = useState("");
@@ -216,14 +216,14 @@ function IntegrationsView() {
   const inbound = (system: string) => data?.inbound.find((i) => i.system === system);
   return (
     <Stack>
-      <Card withBorder data-testid="integration-repos">
+      {model.offers("code") && <Card withBorder data-testid="integration-repos">
         <Group justify="space-between" mb={4}>
           <Title order={5}>{tx("Git repositories")}</Title>
           <Button component={Link} to={`/p/${key}/code`} size="xs" variant="light">{tx("Manage on the Code page")}</Button>
         </Group>
         <Text size="xs" c="dimmed" mb="sm">{tx("Repositories are connected on the Code page and fetched regularly; the webhooks below make a push appear at once.")}</Text>
         <RepoList projectKey={key} />
-      </Card>
+      </Card>}
       <SimpleGrid cols={{ base: 1, md: 2 }}>
         {[{ system: "github", label: tx("GitHub"), help: tx("Repository → Settings → Webhooks: payload URL = endpoint, content type application/json, secret = shared secret, events: push, pull requests, workflow runs.") },
           { system: "azure_devops", label: tx("Azure DevOps"), help: tx("Project settings → Service hooks → Web Hooks: URL = endpoint, basic authentication with any user name and the shared secret as password. Events: code pushed, pull request, work item created/updated.") }]

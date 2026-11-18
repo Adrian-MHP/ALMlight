@@ -164,6 +164,7 @@ def update_link(
     source = db.get(Item, link.source_id)
     assert source is not None
     _ensure_source_editable(project, lt, source)
+    _ensure_may_change_suspect(db, project, actor, lt, link)
     changes: dict[str, Any] = {}
     new_position, new_attrs, new_expr = link.position, link.attributes, link.applicability
     if position is not _UNSET and position != link.position:
@@ -207,12 +208,21 @@ def update_link(
     return successor
 
 
+def _ensure_may_change_suspect(db: Session, project: Project, actor: User | None, lt: LinkTypeDef, link: Link) -> None:
+    """A suspect link of a type with ``confirm_min_role`` is cleared by confirming it, and that needs the role. Removing
+    it (and creating the link again) or changing it would clear the flag without the role, so they need it too."""
+    if link.suspect and actor is not None and not has_role(db, project, actor, lt.confirm_min_role):
+        raise Forbidden(f"Changing or removing a suspect '{lt.label}' link needs the '{lt.confirm_min_role}' role in "
+                        f"project {project.key}", {"link_type": lt.key, "needs": lt.confirm_min_role})
+
+
 def delete_link(db: Session, project: Project, actor: User | None, link: Link) -> None:
     lt = _link_type(project, link.type_key)
     source = db.get(Item, link.source_id)
     target = db.get(Item, link.target_id)
     assert source is not None and target is not None
     _ensure_source_editable(project, lt, source)
+    _ensure_may_change_suspect(db, project, actor, lt, link)
     link.deleted_at = utcnow()
     link.deleted_by = actor.id if actor else None
     audit.record(
@@ -231,9 +241,14 @@ def delete_link(db: Session, project: Project, actor: User | None, link: Link) -
 
 
 def confirm_link(db: Session, project: Project, actor: User | None, link: Link, comment: str | None = None) -> Link:
-    """Clear the suspect flag after reviewing the changed target."""
+    """Clear the suspect flag after reviewing the changed target. The role needed is set per link type
+    (``confirm_min_role``) and enforced here, so that no path can confirm a link without it."""
     if not link.suspect:
         return link
+    lt = project.model.link_type(link.type_key)
+    if lt is not None and actor is not None and not has_role(db, project, actor, lt.confirm_min_role):
+        raise Forbidden(f"Confirming a '{lt.label}' link needs the '{lt.confirm_min_role}' role in project "
+                        f"{project.key}", {"link_type": lt.key, "needs": lt.confirm_min_role})
     source = db.get(Item, link.source_id)
     target = db.get(Item, link.target_id)
     link.suspect = False

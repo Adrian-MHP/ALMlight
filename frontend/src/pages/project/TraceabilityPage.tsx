@@ -152,7 +152,7 @@ function SuspectsView() {
               <Table.Td><ItemLink item={{ key: s.target, title: s.target_title }} withTitle /></Table.Td>
               <Table.Td><Text size="xs">{s.reason} · {fmtRelative(s.since)}</Text></Table.Td>
               <Table.Td w={50}>
-                {can("contributor") && <Tooltip label={tx("Reviewed — still valid")}><ActionIcon color="green" variant="subtle" onClick={() => confirm.mutate(s.link_id)}><IconCheck size={16} /></ActionIcon></Tooltip>}
+                {can(model.link(s.type)?.confirm_min_role ?? "contributor") && <Tooltip label={tx("Reviewed — still valid")}><ActionIcon color="green" variant="subtle" onClick={() => confirm.mutate(s.link_id)} data-testid={`confirm-suspect-${s.source}-${s.target}`}><IconCheck size={16} /></ActionIcon></Tooltip>}
               </Table.Td>
             </Table.Tr>
           ))}

@@ -55,6 +55,10 @@ const VERIFICATION: Record<VerificationStatus, { color: string; label: string; i
   none: { color: "gray", label: tx("No tests"), icon: IconCircleDashed },
 };
 
+export function verificationLabel(status: VerificationStatus): string {
+  return VERIFICATION[status].label;
+}
+
 export function VerificationBadge({ status }: { status: VerificationStatus }) {
   const v = VERIFICATION[status];
   return (

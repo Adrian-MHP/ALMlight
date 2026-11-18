@@ -17,6 +17,7 @@ from sqlalchemy import select
 from almlight.core import richtext
 from almlight.core.errors import Forbidden, ValidationFailed
 from almlight.modules.audit.models import AuditEntry
+from almlight.modules.functional import service as functional_svc
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
@@ -29,6 +30,7 @@ from almlight.modules.verification import service as verification_svc
 
 MAX_ROWS = 50
 MAX_TEXT = 4000
+MAX_CODES, MAX_CODE_LENGTH = 500, 100  # a feature selection, as in POST /functional/evidence
 
 
 @dataclass
@@ -50,6 +52,8 @@ class Tool:
     writes: bool = False
     # one line describing the proposed change, shown to the person before they confirm
     summary: Callable[[Context, dict[str, Any]], str] | None = None
+    # a tool that only makes sense when the project's information model binds the feature behind it
+    available: Callable[[Context], bool] | None = None
 
     def schema(self) -> dict[str, Any]:
         return {"type": "function",
@@ -300,6 +304,66 @@ def _risks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     return {"summary": data.get("summary"), "risks": rows}
 
 
+NO_CONFIGURATION_NOTE = ("Without a variant, the evidence status only says that accepted evidence with an "
+                         "applicability expression exists, not that it is valid for a particular configuration.")
+
+
+def _evidence_coverage(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """Which compliance requirements of a configuration have usable evidence, and which are open."""
+    if not functional_svc.evidence_enabled(ctx.project):
+        return {"error": "This project has no compliance evidence in its information model"}
+    variant, codes = _str(args, "variant"), _list(args, "features")
+    if len(codes) > MAX_CODES or any(len(c) > MAX_CODE_LENGTH for c in codes):  # the limits of the REST API
+        return {"error": f"Give at most {MAX_CODES} feature codes of at most {MAX_CODE_LENGTH} characters each"}
+    if not variant and not codes:
+        listing = functional_svc.evidence_view(ctx.db, ctx.project)["variants"]
+        return {"variants": [{k: v[k] for k in ("key", "title", "requirements", "missing", "reuse_pct", "errors")
+                              if k != "errors" or v[k]} for v in listing][:MAX_ROWS],
+                "hint": "Name a variant key in 'variant', or give feature codes in 'features'."}
+    data = functional_svc.evidence_view(ctx.db, ctx.project, variant=variant or None,
+                                        selection=None if variant else codes)
+    open_rows = [r for r in data["rows"] if r["status"] != "available"]
+    rows = [{"key": r["requirement"]["key"], "title": r["requirement"]["title"], "status": r["status"],
+             "evidence": [{k: v for k, v in {"key": e["key"], "state": e["state_label"],
+                                             "applicable": e["applicable"], "only_for": e["applicability"],
+                                             "scope_not_stated": e["unscoped"] or None,
+                                             "suspect": e["suspect"] or None}.items() if v is not None}
+                          for e in r["evidence"]][:5]} for r in open_rows[:MAX_ROWS]]
+    return {"variant": data["variant"], "selection": data["selection"],
+            "selection_problems": data["errors"][:10] or None, "summary": data["summary"],
+            "legend": {"available": "usable evidence is released", "recheck": "released, but the requirement changed "
+                       "after it was linked", "in_progress": "applicable evidence exists, not released",
+                       "missing": "no evidence valid for this configuration (evidence without a scope never counts)",
+                       "only_for": "the evidence is valid only for this applicability expression"},
+            "not_available": rows, "not_shown": max(0, len(open_rows) - len(rows))}
+
+
+def _functional_chain(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """The functional chains of the project, or one chain with its steps and gaps."""
+    if not functional_svc.chains_enabled(ctx.project):
+        return {"error": "This project has no functional chains in its information model"}
+    key, variant = _str(args, "key"), _str(args, "variant") or None
+    note = {} if variant else {"note": NO_CONFIGURATION_NOTE}
+    if not key:
+        data = functional_svc.chains_view(ctx.db, ctx.project, variant=variant)
+        return {"variant": data["variant"], "evidence_scope": data["evidence_scope"],
+                "selection_problems": data["errors"][:10] or None, **note,
+                "chains": [{k: c[k] for k in ("key", "title", "state_label", "steps", "requirements", "tests",
+                                              "evidence", "verification", "evidence_status", "gaps",
+                                              "suspect_links")} for c in data["chains"]][:MAX_ROWS]}
+    data = functional_svc.chain_view(ctx.db, ctx.project, key, variant=variant)
+    steps = next(c for c in data["columns"] if c["id"] == "steps")["nodes"]
+    gaps = [{k: g[k] for k in ("kind", "key", "title", "target") if g.get(k) is not None} for g in data["gaps"]]
+    return {"chain": data["chain"]["key"], "title": data["chain"]["title"], "variant": data["variant"],
+            "evidence_scope": data["evidence_scope"], "selection_problems": data["errors"][:10] or None, **note,
+            "summary": data["summary"], "excluded_for_variant": data["excluded"],
+            "steps": [{k: v for k, v in {"step": n.get("step"), "key": n["key"], "title": n["title"],
+                                         "type": n["type_label"], "role": n.get("role"),
+                                         "status": n["status"]}.items() if v is not None}
+                      for n in steps][:MAX_ROWS],
+            "gaps": gaps[:MAX_ROWS], "gaps_not_shown": max(0, len(gaps) - MAX_ROWS)}
+
+
 def _revisions(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """Code: the commits linked to an item, or the latest commits of the connected repositories."""
     from almlight.modules.vcs import service as vcs_svc
@@ -447,6 +511,25 @@ TOOLS: list[Tool] = [
     Tool("risks",
          "The risk register (FMEA): how many risks there are by level, how many are unmitigated, and the rows.",
          {"type": "object", "properties": {}}, _risks),
+    Tool("evidence_coverage",
+         "Compliance evidence for a configuration: per compliance requirement whether usable evidence is "
+         "available, to be rechecked, in progress or missing, the share that can be reused and the physical tests "
+         "saved or still open. Name a stored variant or give feature codes (an offer); without either the "
+         "variants are listed. Only the requirements that are not available are listed.",
+         {"type": "object", "properties": {
+             "variant": {"type": "string", "description": "key of a variant (a configuration), e.g. VAR-3"},
+             "features": {"type": "array", "items": {"type": "string"},
+                          "description": "feature codes of an ad-hoc selection, e.g. [\"BASE\", \"PLUS\"]"}}},
+         _evidence_coverage, available=lambda ctx: functional_svc.evidence_enabled(ctx.project)),
+    Tool("functional_chain",
+         "Functional chains: without a key all chains with their verification and evidence status and the number of "
+         "gaps; with a key one chain with its summary, its steps in order and its gaps (codes such as "
+         "requirement_without_test or evidence_recheck). Optionally for a variant; without one the evidence status "
+         "only says that accepted, scoped evidence exists, not that it is valid for a particular configuration.",
+         {"type": "object", "properties": {
+             "key": {"type": "string", "description": "key of a chain; leave out to list the chains"},
+             "variant": {"type": "string", "description": "key of a variant: leaves out what does not apply"}}},
+         _functional_chain, available=lambda ctx: functional_svc.chains_enabled(ctx.project)),
     Tool("revisions",
          "Code of the connected Git repositories: with a key the commits, branches and pull requests linked to "
          "that item, otherwise the latest commits (optionally searched with 'text').",
@@ -492,10 +575,16 @@ TOOLS: list[Tool] = [
 BY_NAME = {t.name: t for t in TOOLS}
 
 
-def schemas(ctx: Context) -> list[dict[str, Any]]:
-    """The tools offered to the model: writing ones only for people who may write."""
+def offered(ctx: Context) -> list[Tool]:
+    """The tools of this project for this person: writing ones only for people who may write, and the ones behind
+    a feature only when the project's model binds it."""
     may_write = ctx.may_write()
-    return [t.schema() for t in TOOLS if may_write or not t.writes]
+    return [t for t in TOOLS if (may_write or not t.writes) and (t.available is None or t.available(ctx))]
+
+
+def schemas(ctx: Context) -> list[dict[str, Any]]:
+    """The tools offered to the model."""
+    return [t.schema() for t in offered(ctx)]
 
 
 def run(ctx: Context, name: str, args: dict[str, Any]) -> dict[str, Any]:

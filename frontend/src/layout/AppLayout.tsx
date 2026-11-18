@@ -5,7 +5,7 @@ import {
 } from "@mantine/core";
 import { useDisclosure, useLocalStorage } from "@mantine/hooks";
 import {
-  IconActivity, IconAlertTriangle, IconApi, IconBell, IconCalendarStats, IconLayoutKanban, IconTimeline, IconClock, IconGitBranch, IconPlugConnected, IconBinaryTree, IconChartBar, IconChevronDown, IconFileText, IconFolders,
+  IconActivity, IconAlertTriangle, IconApi, IconBell, IconCalendarStats, IconCertificate, IconLayoutGrid, IconRoute2, IconLayoutKanban, IconTimeline, IconClock, IconGitBranch, IconPlugConnected, IconBinaryTree, IconChartBar, IconChevronDown, IconFileText, IconFolders,
   IconGitCompare, IconGridDots, IconHome, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconListDetails,
   IconLogout, IconLanguage, IconCheck, IconMoon, IconRoute, IconSchema, IconSearch, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTestPipe,
   IconTopologyStar3, IconUser, IconUsers, type Icon,
@@ -13,14 +13,16 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
-import { useInbox, useMe, useProjects } from "@/api/hooks";
+import { useConfig, useInbox, useMe, useProjects } from "@/api/hooks";
 import { Logo, LogoMark } from "@/components/Logo";
+import { functionViews, type FunctionViews } from "@/lib/model";
+import type { ProjectConfig } from "@/api/types";
 import { AssistantButton } from "@/components/AssistantPanel";
 import { NotificationCenter } from "@/components/NotificationCenter";
 import { useLive } from "@/live/LiveProvider";
 import { chooseLanguage, LOCALES, locale, tx } from "@/lib/i18n";
 
-interface NavEntry { to: string; label: string; icon: Icon; hint: string }
+interface NavEntry { to: string; label: string; icon: Icon; hint: string; view?: keyof FunctionViews }
 interface NavGroup { group: string; color: string; items: NavEntry[] }
 
 export const PROJECT_NAV: NavGroup[] = [
@@ -35,6 +37,11 @@ export const PROJECT_NAV: NavGroup[] = [
     { to: "architecture", label: tx("Architecture"), icon: IconSchema, hint: tx("Diagrams of elements, functions, interfaces and their relationships") },
     { to: "traceability", label: tx("Traceability"), icon: IconRoute, hint: tx("Matrix, coverage and impact") },
     { to: "code", label: tx("Code"), icon: IconGitBranch, hint: tx("Git repositories: commits linked to items, diffs, files, branches") },
+  ] },
+  { group: tx("Function orientation"), color: "teal", items: [
+    { to: "evidence", view: "evidence", label: tx("Evidence reuse"), icon: IconCertificate, hint: tx("Which evidence is valid for a configuration") },
+    { to: "chains", view: "chains", label: tx("Functional chains"), icon: IconRoute2, hint: tx("Requirements, functions, steps, tests and evidence along a chain") },
+    { to: "shelf", view: "shelf", label: tx("Shelf"), icon: IconLayoutGrid, hint: tx("Function building blocks per platform and the state of their evidence") },
   ] },
   { group: tx("Change & quality"), color: "orange", items: [
     { to: "changes", label: tx("Changes"), icon: IconGitCompare, hint: tx("Change requests and orders") },
@@ -60,11 +67,26 @@ export const PROJECT_NAV: NavGroup[] = [
   ] },
 ];
 
+/** The project navigation for a project's information model: the pages it hides (``hidden_pages``, the menu only) and
+ *  the function-orientation views it does not bind are left out, and empty groups drop out. While the model is not
+ *  known yet the default navigation is returned: every page except the function-orientation views. */
+export function projectNav(config?: ProjectConfig): NavGroup[] {
+  const hidden = config?.hidden_pages ?? [];
+  const views = config ? functionViews(config) : null;
+  return PROJECT_NAV.map((g) => ({
+    ...g,
+    items: g.items.filter((n) => !hidden.includes(n.to) && (!n.view || (views !== null && views[n.view]))),
+  })).filter((g) => g.items.length > 0);
+}
+
 function AppLauncher({ projectKey }: { projectKey?: string }) {
   const [opened, setOpened] = useState(false);
   const navigate = useNavigate();
   const projects = useProjects().data ?? [];
   const target = projectKey ?? projects[0]?.key;
+  // the project's model is fetched only when the launcher is open (or the page is in the project anyway), and only
+  // for the project it opens; outside a project nothing is requested until the launcher is used
+  const nav = projectNav(useConfig(opened || projectKey ? target ?? "" : "").data?.config);
   return (
     <Popover opened={opened} onChange={setOpened} position="bottom-start" shadow="lg" width={560} offset={10}>
       <Popover.Target>
@@ -83,7 +105,7 @@ function AppLauncher({ projectKey }: { projectKey?: string }) {
         {!target && <Text size="sm" c="dimmed">{tx("Join a project to use the engineering apps.")}</Text>}
         {target && (
           <Stack gap="sm">
-            {PROJECT_NAV.map((g) => (
+            {nav.map((g) => (
               <div key={g.group}>
                 <Text size="xs" tt="uppercase" fw={600} c="dimmed" mb={4}>{g.group}</Text>
                 <SimpleGrid cols={2} spacing={6}>
@@ -122,6 +144,9 @@ export function AppLayout() {
   const match = useMatch("/p/:projectKey/*");
   const projectKey = match?.params.projectKey?.toUpperCase();
   const project = projects.find((p) => p.key === projectKey);
+  // the default menu is shown at once and filtered when the project's model is known (without access it stays default)
+  const config = useConfig(projectKey ?? "");
+  const nav = projectNav(config.data?.config);
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -238,7 +263,7 @@ export function AppLayout() {
             pendingForMe ? <Badge size="xs" color="red" circle>{pendingForMe}</Badge> : null)}
           {link("/projects", tx("All projects"), IconFolders, location.pathname === "/projects", { "data-testid": "nav-projects" })}
           {me.is_admin && link("/admin", tx("Administration"), IconUsers, location.pathname === "/admin")}
-          {projectKey && PROJECT_NAV.map((g) => (
+          {projectKey && nav.map((g) => (
             <div key={g.group}>
               {rail ? <div className="nav-rule" /> : (
                 <Text className="nav-group" size="xs" tt="uppercase" fw={600}>{g.group}{g.group === "Overview" ? ` · ${projectKey}` : ""}</Text>

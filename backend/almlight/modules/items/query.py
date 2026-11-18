@@ -83,6 +83,7 @@ BUILTIN: dict[str, tuple[str, str]] = {
     "commits": ("bool", "Has linked commits"),
     "commit": ("text", "Linked commit (hash)"),
     "release": ("release", "Planned in"),
+    "document": ("enum", "Contained in"),
 }
 _KIND_OF_FIELD = {"enum": "enum", "user": "user", "string": "text", "text": "text", "url": "text", "integer": "number",
                   "number": "number", "date": "date", "boolean": "bool", "multienum": "multi", "tags": "multi"}
@@ -93,7 +94,7 @@ def custom_fields(project: Project) -> dict[str, FieldDef]:
     out: dict[str, FieldDef] = {}
     for t in project.model.item_types:
         for f in t.fields:
-            if f.type not in ("steps", "diagram"):  # nothing a query can compare against
+            if f.type not in ("steps", "diagram", "keyvalue"):  # nothing a query can compare against
                 out.setdefault(f.key, f)
     return out
 
@@ -276,6 +277,26 @@ def _custom(ctx: Context, info: FieldInfo, c: Condition) -> ColumnElement[bool]:
     return txt.in_([str(v) for v in c.values])
 
 
+def _contained_in(project: Project, c: Condition) -> ColumnElement[bool]:
+    """Items below a document or section (any depth, along the structural links), or below any parent (``*``)."""
+    structural = project.model.structural_link_types()
+    if not structural:
+        return false()
+    if c.op == "exists":
+        parented = Item.id.in_(select(Link.target_id).where(Link.type_key.in_(structural), Link.deleted_at.is_(None)))
+        return parented if _bool(c.values or [True]) else not_(parented)
+    keys = [str(v).upper() for v in c.values if str(v).strip()]
+    if not keys:
+        return false()
+    roots = select(Item.id).where(Item.project_id == project.id, Item.key.in_(keys))
+    tree = select(Link.target_id.label("id")).where(
+        Link.source_id.in_(roots), Link.type_key.in_(structural), Link.deleted_at.is_(None)
+    ).cte(f"doc_tree_{uuid.uuid4().hex[:8]}", recursive=True)
+    tree = tree.union(select(Link.target_id).join(tree, Link.source_id == tree.c.id).where(
+        Link.type_key.in_(structural), Link.deleted_at.is_(None)))
+    return Item.id.in_(select(tree.c.id))
+
+
 def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
     if c.op not in OPS:
         raise ValidationFailed(f"Unknown operator '{c.op}' (one of {', '.join(OPS)})")
@@ -289,11 +310,14 @@ def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
         own, other = (Link.source_id, Link.target_id) if direction == "out" else (Link.target_id, Link.source_id)
         linked = select(own).where(Link.type_key == lt, Link.deleted_at.is_(None))
         if c.op == "in" and vals:
-            others = select(Item.id).where(Item.key.in_([str(v).upper() for v in vals]))
+            others = select(Item.id).where(Item.project_id == project.id,
+                                           Item.key.in_([str(v).upper() for v in vals]))
             linked = linked.where(other.in_(others))
             expr = Item.id.in_(linked)
         else:
             expr = Item.id.in_(linked) if _bool(vals or [True]) else Item.id.not_in(linked)
+    elif name == "document":
+        expr = _contained_in(project, c)
     elif name == "release":
         planned = select(Link.source_id).where(Link.type_key == project.model.semantics.planned_link,
                                                Link.deleted_at.is_(None))
@@ -507,6 +531,8 @@ def _tokens(text: str) -> list[tuple[str, str, int]]:
 
 
 def _field_name(project: Project, word: str) -> str:
+    if word == "document" and word in custom_fields(project):
+        return f"field.{word}"  # a field of the model named "document" keeps its meaning (saved queries)
     if word.startswith(("field.", "link.")) or word in BUILTIN:
         return word
     if word in custom_fields(project):

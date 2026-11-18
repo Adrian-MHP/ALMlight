@@ -363,6 +363,8 @@ def _field_value(target: ItemTypeDef, field_key: str, raw: Any) -> Any:
         if not mapped:
             return None
         return mapped[0] if f.type == "enum" else mapped
+    if f.type == "keyvalue":  # "OS=Linux; Rig=B", what the export writes
+        return "; ".join(map(str, raw)) if isinstance(raw, list) else raw
     if isinstance(raw, list):
         raw = ", ".join(raw)
     if f.type == "boolean":

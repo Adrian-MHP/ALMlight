@@ -22,6 +22,8 @@ instead of guessing:
 | `bom` | The bill of materials under an item (levels, quantities, find numbers), or where an item is used. |
 | `risks` | The risk register (FMEA): the numbers by level, how many are unmitigated, and the rows. |
 | `revisions` | Code of the connected Git repositories: the commits, branches and pull requests of an item, or the latest commits. |
+| `evidence_coverage` | Only where the model binds [function orientation](21-function-orientation.md): for a variant or a list of feature codes, the share of compliance requirements with usable evidence and the ones that are not available (to be rechecked, in progress, missing). |
+| `functional_chain` | Only where the model binds it: the functional chains with their status and gaps, or one chain with its steps in order and its gaps. |
 | `create_item`, `update_item`, `create_link`, `add_comment` | Changes — **proposed only**, see below. |
 
 So the questions it is good at are the ones whose answer is in the project: *Which requirements have no test case?
@@ -137,8 +139,9 @@ few thousand tokens — a tag with a large window (for example `qwen3:8b-40k`) a
   tool answer is cut off at 30,000 characters — it then asks for a narrower question.
 - It proposes one step at a time: a change of twenty items is twenty proposals, which is deliberate. Bulk edit
   (see [15](15-work-management.md)) is the tool for that.
-- It reads items, links, coverage, impact, history, documents, plans, the BOM, risks and the Git commits.
-  Baselines, variants, test runs and time records are not tools yet — ask about the items behind them instead.
+- It reads items, links, coverage, impact, history, documents, plans, the BOM, risks and the Git commits, and —
+  where the model binds function orientation — evidence per configuration and functional chains.
+  Baselines, test runs and time records are not tools yet — ask about the items behind them instead.
 - Streaming needs a connection that is not buffered. Behind a reverse proxy, switch buffering off for
   `/api/v1/projects/*/assistant/*` (the answer carries `X-Accel-Buffering: no`, which nginx honours).
 - The e2e tests use a stand-in for the model (`e2e/llm_stub.py`), which also answers on the Ollama paths, so the

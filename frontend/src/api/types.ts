@@ -48,7 +48,10 @@ export interface TemplateInfo {
 
 export type FieldType =
   | "string" | "text" | "integer" | "number" | "boolean" | "date" | "enum" | "multienum" | "tags" | "user" | "url"
-  | "steps" | "diagram";
+  | "steps" | "diagram" | "keyvalue";
+
+/** One pair of a `keyvalue` field (e.g. a test run parameter OS = Linux). */
+export interface KeyValue { key: string; value: string }
 
 export interface EnumOption {
   key: string;
@@ -140,6 +143,8 @@ export interface LinkTypeDef {
   acyclic: boolean;
   suspect_on_target_change: boolean;
   editable_on_frozen_source: boolean;
+  /** Lowest project role that may confirm a suspect link of this type (default contributor). */
+  confirm_min_role?: Role;
   attributes: FieldDef[];
 }
 
@@ -167,6 +172,17 @@ export interface Semantics {
   task_type?: string | null;
   estimate_field?: string;
   capacity_field?: string;
+  shelf_link?: string;
+  shelf_offering_attribute?: string;
+  chain_type?: string | null;
+  chain_step_link?: string;
+  evidence_types?: string[];
+  compliance_types?: string[];
+  evidence_link?: string;
+  /** Item type of run templates; null or an unknown type switches templates off. */
+  test_run_template_type?: string | null;
+  test_run_template_link?: string;
+  test_run_parameters_field?: string;
 }
 
 export interface ProjectConfig {
@@ -180,6 +196,8 @@ export interface ProjectConfig {
   workflows: WorkflowDef[];
   semantics: Semantics;
   translations?: Record<string, Record<string, string>>;
+  /** Project pages left out of the navigation, by path segment (the API stays complete). */
+  hidden_pages?: string[];
 }
 
 // --- items --------------------------------------------------------------------------------
@@ -452,11 +470,14 @@ export interface VerificationInfo {
   tests: { key: string; title: string; status: VerificationStatus; suspect: boolean; result: string | null; executed_at: string | null; tested_version: string | null }[];
 }
 
+export type RunResult = "not_run" | "passed" | "failed" | "blocked" | "skipped";
+export const RUN_RESULTS: RunResult[] = ["passed", "failed", "blocked", "skipped", "not_run"];
+
 export interface TestRecord {
   id: string;
   test_case: string;
   title: string;
-  result: "not_run" | "passed" | "failed" | "blocked" | "skipped";
+  result: RunResult;
   comment: string | null;
   tested_version: string;
   tested_version_no: number;
@@ -468,6 +489,128 @@ export interface TestRecord {
   steps: TestStep[];
   step_results: { result: string; actual: string; comment: string }[];
   defect: string | null;
+  // test run overhaul (ADR-0037): all optional so that an older server still works
+  tested_version_label?: string;
+  current_version_no?: number;
+  pinned?: boolean;
+  follows_current?: boolean;
+  source?: "manual" | "query" | "document" | "baseline" | "import";
+  baseline?: { id: string; name: string } | null;
+  document?: { key: string; title: string } | null;
+  deleted?: boolean;
+  position?: number | null;
+  type?: string;
+  test_level?: string | null;
+}
+
+export type CandidateStatus = "new" | "already_in_run" | "version_conflict" | "pinned_existing" | "obsolete_skipped" | "unreleased_skipped" | "deleted_skipped" | "not_a_test_case";
+
+export interface SelectionCandidate {
+  key: string;
+  title: string;
+  type: string;
+  state: string | null;
+  version: string;
+  version_no: number;
+  current_version: string;
+  current_version_no?: number;
+  record_version_no?: number | null;
+  position: number | null;
+  status: CandidateStatus;
+}
+
+export interface SelectionBody {
+  source: "keys" | "document" | "query";
+  keys?: string[];
+  document?: string;
+  baseline?: string | null;
+  query?: { q?: string; ql?: string; cond?: QNode[]; state?: string[]; type?: string[] };
+  variant?: string | null;
+  apply_variant?: boolean;
+  include_obsolete?: boolean;
+  only_released?: boolean;
+  pin?: boolean;
+  include?: string[];
+}
+
+export interface SelectionResult {
+  dry_run: boolean;
+  source: string;
+  document: { key: string; title: string } | null;
+  baseline: { id: string; name: string; created_at: string; revision_rule: string } | null;
+  counts: Partial<Record<CandidateStatus, number>>;
+  record_source?: string | null;
+  pinned?: boolean;
+  added: number;
+  truncated: boolean;
+  candidates: SelectionCandidate[];
+}
+
+export interface BaselineChoice extends Baseline {
+  scope_is_document?: boolean;
+}
+
+export interface RunListRow {
+  key: string;
+  title: string;
+  state: string | null;
+  state_label?: string | null;
+  run_kind?: string | null;
+  build?: string | null;
+  environment?: string | null;
+  variant?: string | null;
+  template?: { key: string; title?: string } | string | null;
+  total: number;
+  executed: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  pct: number;
+  updated_at: string;
+}
+
+export interface RunSummary {
+  run: {
+    key: string; title: string; state: string | null; frozen: boolean; run_kind?: string | null; build?: string | null;
+    environment?: string | null; variant?: string | null; parameters?: KeyValue[];
+    template?: { key: string; title?: string } | null; planned_in?: string[]; owner?: UserRef | null;
+  };
+  progress: { total: number; executed: number; pct: number };
+  results: Partial<Record<RunResult, number>>;
+  pass_rate_pct: number | null;
+  passed_of_total_pct: number;
+  defects: { count: number; open_count: number; items: { key: string; title: string; state?: string | null; state_label?: string | null; open: boolean; records?: string[] }[] };
+  outdated: number;
+  outdated_pinned: number;
+  deleted_cases: number;
+  pinned: number;
+  time: { total_ms: number; avg_ms: number | null; unknown: number; started_at: string | null; finished_at: string | null; wall_ms: number | null };
+  testers: { user?: UserRef | null; executed_by?: UserRef | null; display_name?: string; executed: number; passed: number; failed: number; blocked: number; skipped: number; duration_ms: number }[];
+  sources: { source: string; document?: { key: string; title: string } | null; baseline?: { id: string; name: string; created_at?: string } | null; count: number; pinned: boolean }[];
+  coverage: {
+    targets: number;
+    run_status: { passed: number; failed: number; not_run: number };
+    overall: { passed: number; retest: number; failed: number; not_run: number };
+    cases_without_verifies: number;
+    rows: { key: string; title: string; run_status: string; overall: string; cases: string[] }[];
+  };
+  generated_at: string;
+}
+
+export interface RunPage { items: RunListRow[]; total: number; limit: number; offset: number }
+
+export interface RemoveRecordsResult {
+  removed: number;
+  refused: { id: string; reason: string }[];
+}
+
+export interface FromTemplateResult {
+  run: { key: string; title?: string; state?: string | null } | string;
+  started?: boolean;
+  added?: number;
+  counts?: SelectionResult["counts"];
+  candidates?: SelectionCandidate[];
 }
 
 export interface FeatureNode {
@@ -1045,3 +1188,122 @@ export interface ConnectorResult {
   warnings: string[]; errors: string[];
 }
 export interface SysmlSettings { configured: boolean; base_url?: string; project_id?: string | null; project_name?: string | null; has_token?: boolean }
+
+// --- function orientation: evidence per configuration, functional chains, the shelf (docs/21) ---
+export type EvidenceStatus = "available" | "recheck" | "in_progress" | "missing";
+/** Added by the engine when an applicability expression cannot be used: it counts as not applicable. */
+export interface ApplicabilityFlag { applicability_error?: boolean; applicability_issue?: "unreadable" | "unknown_code"; unknown_codes?: string[] }
+export type ShelfStatus = "available" | "partial" | "missing" | "none";
+export interface KeyTitle { key: string; title: string }
+/** The configuration a view was computed for; an obsolete one can still be asked for and says so. */
+export interface VariantRef extends KeyTitle { obsolete?: boolean }
+/** A configuration in a picker, with the number of violations of the feature model in its selection. */
+export interface PickerVariant extends KeyTitle { errors?: number }
+/** `configuration`: a configuration was chosen. `any`: none — "available" then only means accepted, scoped evidence exists for at least one scope. */
+export type EvidenceScope = "any" | "configuration";
+export interface EvidenceEntry extends ApplicabilityFlag {
+  key: string; title: string; state: string | null; state_label: string | null; released: boolean;
+  applicable: boolean; applicability: string | null; unscoped: boolean; suspect: boolean;
+  /** the test case, run or document the evidence rests on changed after the link was made */
+  basis_suspect?: boolean;
+}
+export interface EvidenceTest extends ApplicabilityFlag {
+  key: string; title: string; status: VerificationStatus; physical_tests: number; counted_as: "reused" | "open" | null;
+  applicable: boolean; applicability: string | null; suspect: boolean;
+}
+export interface EvidenceRow {
+  requirement: ApplicabilityFlag & {
+    key: string; title: string; type: string; type_label: string; state: string | null; state_label: string | null;
+    fields: Record<string, unknown>;
+  };
+  status: EvidenceStatus;
+  evidence: EvidenceEntry[];
+  tests: EvidenceTest[];
+  functions: KeyTitle[];
+}
+export interface EvidenceSummary {
+  requirements: number; available: number; recheck: number; in_progress: number; missing: number;
+  reuse_pct: number | null; physical_tests_reused: number; physical_tests_open: number; unscoped_evidence: number;
+  invalid_applicability?: number;
+}
+export interface NearestConfiguration {
+  key: string; title: string; similarity: number; shared: number; only_selected: string[]; only_variant: string[];
+  reuse_pct: number | null;
+}
+export interface ConfigurationStat {
+  key: string; title: string; selection: string[]; reuse_pct: number | null; requirements: number; missing: number;
+  errors?: number;
+}
+export interface EvidenceView {
+  enabled: boolean;
+  variant?: VariantRef | null;
+  selection?: string[];
+  errors?: string[];
+  summary?: EvidenceSummary;
+  rows?: EvidenceRow[];
+  nearest?: NearestConfiguration[];
+  variants?: ConfigurationStat[];
+}
+
+export interface ChainSummary extends ApplicabilityFlag {
+  key: string; title: string; type: string; type_label: string; state: string | null; state_label: string | null;
+  kind: string | null; kind_label: string | null; owner: UserRef | null; applicable: boolean; applicability: string | null;
+  functions: KeyTitle[];
+  steps: number; requirements: number; tests: number; evidence: number; gaps: number; suspect_links: number;
+  verification: VerificationStatus; evidence_status: EvidenceStatus | "not_required";
+}
+export interface ChainList {
+  enabled: boolean; chains?: ChainSummary[]; variant?: VariantRef | null; selection?: string[] | null; variants?: PickerVariant[];
+  errors?: string[]; evidence_scope?: EvidenceScope;
+}
+export type ChainColumnId = "requirements" | "functions" | "steps" | "tests" | "evidence";
+export interface ChainNode extends ApplicabilityFlag {
+  key: string; title: string; type: string; type_label: string; state: string | null; state_label: string | null;
+  status: string | null;
+  // requirements
+  compliance?: boolean; evidence_status?: EvidenceStatus | null; tests?: number;
+  // functions
+  delivered?: boolean; realized_by?: KeyTitle[];
+  // steps
+  step?: number | null; role?: string | null; attributes?: Record<string, unknown>;
+  // tests
+  physical_tests?: number; result?: string | null; executed_at?: string | null;
+  // evidence
+  released?: boolean; applicable?: boolean; applicability?: string | null; unscoped?: boolean; suspect?: boolean;
+  demonstrates?: string[]; based_on?: string[]; basis_suspect?: boolean;
+}
+export interface ChainColumn { id: ChainColumnId; label: string; nodes: ChainNode[] }
+export interface ChainEdge { from: string; to: string; type: string; label: string; suspect: boolean }
+export interface ChainGap {
+  kind: string; key: string; title: string; type: string;
+  status?: string; evidence?: string[]; target?: string; link_type?: string; link_label?: string;
+  applicability?: string; applicability_issue?: "unreadable" | "unknown_code"; unknown_codes?: string[];
+}
+export interface ChainDetail {
+  enabled: boolean;
+  chain?: ChainSummary & { fields: Record<string, unknown> };
+  variant?: VariantRef | null; selection?: string[] | null; variants?: PickerVariant[];
+  errors?: string[]; evidence_scope?: EvidenceScope;
+  columns?: ChainColumn[]; edges?: ChainEdge[]; gaps?: ChainGap[];
+  summary?: {
+    functions: number; steps: number; requirements: number; compliance_requirements: number; tests: number;
+    tests_passed: number; evidence: number; evidence_available: number; gaps: number; suspect_links: number;
+    verification: VerificationStatus; evidence_status: EvidenceStatus | "not_required";
+  };
+  excluded?: number;
+}
+
+export interface ShelfCell { offered: boolean; offering: string | null; configurations: number; evidenced: number; status: ShelfStatus }
+export interface ShelfFunction {
+  key: string; title: string; kind: string | null; kind_label: string | null; shelf_status: string | null;
+  shelf_status_label: string | null; owner: UserRef | null; state: string | null; state_label: string | null;
+  parent: KeyTitle | null; compliance_requirements: number; evidence_status: ShelfStatus;
+  cells: Record<string, ShelfCell>;
+}
+export interface Shelf {
+  enabled: boolean;
+  columns?: { code: string; key: string; title: string }[];
+  functions?: ShelfFunction[];
+  summary?: { functions: number; features: number; offered: number; available: number; partial: number; missing: number; none: number; variants: number;
+    invalid_configurations?: number };
+}

@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
-import { Alert, Badge, Button, Card, Checkbox, Grid, Group, Radio, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Grid, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck } from "@tabler/icons-react";
 import { useFeatureModel, useResolve } from "@/api/hooks";
 import type { FeatureNode } from "@/api/types";
 import { ItemLink, StateBadge } from "@/components/badges";
+import { FeatureRow, toggleFeature } from "@/components/FeatureTree";
 import { PageHeader } from "@/components/PageHeader";
 import { useProjectCtx } from "./ProjectLayout";
 import { tx } from "@/lib/i18n";
@@ -17,14 +18,7 @@ export function VariantsPage() {
   const selected = useMemo(() => new Set(selection ?? []), [selection]);
 
   function toggle(node: FeatureNode, parent: FeatureNode | null, on: boolean) {
-    const next = new Set(selected);
-    if (on) {
-      next.add(node.code);
-      if (parent?.group === "alternative") parent.children.forEach((c) => c.code !== node.code && removeTree(c, next));
-    } else {
-      removeTree(node, next);
-    }
-    setSelection([...next]);
+    setSelection(toggleFeature(selected, node, parent, on));
   }
 
   return (
@@ -108,36 +102,5 @@ export function VariantsPage() {
         </Grid.Col>
       </Grid>
     </>
-  );
-}
-
-function removeTree(node: FeatureNode, set: Set<string>) {
-  set.delete(node.code);
-  node.children.forEach((c) => removeTree(c, set));
-}
-
-function FeatureRow({ node, parent, depth, selected, onToggle }: {
-  node: FeatureNode; parent: FeatureNode | null; depth: number; selected: Set<string>;
-  onToggle: (n: FeatureNode, p: FeatureNode | null, on: boolean) => void;
-}) {
-  const checked = selected.has(node.code);
-  const label = (
-    <Group gap={6} wrap="nowrap">
-      <Text size="sm" className="mono" fw={600}>{node.code}</Text>
-      <Text size="sm">{node.title}</Text>
-      {node.kind === "mandatory" && <Badge size="xs" variant="outline">{tx("mandatory")}</Badge>}
-      {node.group !== "none" && <Badge size="xs" color="grape" variant="light">{node.group === "alternative" ? tx("choose one") : tx("choose ≥1")}</Badge>}
-      {node.obsolete && <Badge size="xs" color="gray">{tx("obsolete")}</Badge>}
-    </Group>
-  );
-  return (
-    <div style={{ marginLeft: depth * 18, marginTop: 4 }}>
-      {parent?.group === "alternative" ? (
-        <Radio label={label} checked={checked} onChange={() => onToggle(node, parent, true)} disabled={node.obsolete} data-testid={`feature-${node.code}`} />
-      ) : (
-        <Checkbox label={label} checked={checked} onChange={(e) => onToggle(node, parent, e.currentTarget.checked)} disabled={node.obsolete} data-testid={`feature-${node.code}`} />
-      )}
-      {node.children.map((c) => <FeatureRow key={c.code} node={c} parent={node} depth={depth + 1} selected={selected} onToggle={onToggle} />)}
-    </div>
   );
 }

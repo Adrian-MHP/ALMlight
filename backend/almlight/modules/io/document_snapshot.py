@@ -23,6 +23,7 @@ from almlight.core.db import utcnow
 from almlight.core.errors import NotFound
 from almlight.core.richtext import content_hash
 from almlight.modules.baselines.models import Baseline, BaselineItem, BaselineLink
+from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Comment, Item, ItemVersion
 from almlight.modules.links.models import Link
 from almlight.modules.projects.models import Project
@@ -332,6 +333,8 @@ def _field_rows(project: Project, type_key: str, values: dict[str, Any],
             v = next((lab(o.label) for o in f.options if o.key == v), v)
         elif f.type == "multienum":
             v = ", ".join(next((lab(o.label) for o in f.options if o.key == x), x) for x in v)
+        elif f.type == "keyvalue":
+            v = keyvalue_text(v)
         elif f.type == "steps":
             v = "\n".join(f"{i}. {s.get('step', '')} → {s.get('expected', '')}".rstrip(" →")
                           for i, s in enumerate(v, 1) if isinstance(s, dict))

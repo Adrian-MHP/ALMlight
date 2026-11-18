@@ -11,6 +11,7 @@ import type {
   TreeNode, UserRef, VerificationInfo, Version, BranchInfo, MergePreview, Report, ReportSummary, ReportTemplate,
   ReportWidget, WidgetData, DocSnapshot, DocHistory, DocStateRef, CompareResult, CommentThread, DocCollection, RecycledItem,
   NotificationList, SavedQuery, RiskOverview, Bom, WhereUsed, Plans, PlanDetail, TemplateUpdates, FileRevision, MyCheckout, DocTemplateInfo, QNode, Board, ItemWork, Timesheet, Resources, Timeline,
+  EvidenceView, ChainList, ChainDetail, Shelf, RunSummary, RunListRow, RunPage, BaselineChoice,
 } from "./types";
 import type { Repo } from "./types";
 import { tx } from "@/lib/i18n";
@@ -38,6 +39,7 @@ export function useConfig(key: string) {
     queryKey: pk(key, "config"),
     queryFn: () => api.get(`/projects/${key}/config`),
     staleTime: 60_000,
+    enabled: !!key,
   });
 }
 
@@ -127,6 +129,45 @@ export function useRecords(key: string, runKey: string, enabled = true) {
     queryKey: pk(key, "item", runKey, "records"),
     queryFn: () => api.get(`/projects/${key}/test-runs/${runKey}/records`),
     enabled,
+  });
+}
+
+/** Metrics of one test run (progress, results, defects, time, testers, requirements covered). */
+export function useRunSummary(key: string, runKey: string, enabled = true) {
+  return useQuery<RunSummary, ApiError>({
+    queryKey: pk(key, "item", runKey, "run-summary"),
+    queryFn: () => api.get(`/projects/${key}/test-runs/${runKey}/summary`),
+    enabled,
+  });
+}
+
+export interface RunFilter { state?: string; q?: string; variant?: string; template?: string; limit?: number; offset?: number }
+
+const runPageQuery = (key: string, f: RunFilter) => ({
+  queryKey: pk(key, "test-runs", f),
+  queryFn: async (): Promise<RunPage> => {
+    const r = await api.get<RunListRow[] | RunPage>(`/projects/${key}/test-runs${qs({ ...f, limit: f.limit ?? 200 })}`);
+    return Array.isArray(r) ? { items: r, total: r.length, limit: f.limit ?? 200, offset: 0 } : r;
+  },
+  placeholderData: (prev: RunPage | undefined) => prev,
+});
+
+/** One page of the runs of a project with their progress and the total (a plain list is accepted as well). */
+export function useTestRunPage(key: string, f: RunFilter = {}, enabled = true) {
+  return useQuery<RunPage>({ ...runPageQuery(key, f), enabled });
+}
+
+/** The runs of a project with their progress. */
+export function useTestRuns(key: string, f: RunFilter = {}, enabled = true) {
+  return useQuery<RunPage, ApiError, RunListRow[]>({ ...runPageQuery(key, f), enabled, select: (r) => r.items });
+}
+
+/** Baselines that contain an item (the specification a run is selected from). */
+export function useBaselinesContaining(key: string, itemKey: string | null) {
+  return useQuery<BaselineChoice[]>({
+    queryKey: pk(key, "baselines", "contains", itemKey),
+    queryFn: () => api.get(`/projects/${key}/baselines${qs({ contains: itemKey })}`),
+    enabled: !!itemKey,
   });
 }
 
@@ -437,4 +478,45 @@ export function useResources(key: string, start: string | null, weeks: number) {
 export function useTimeline(key: string, baseline: string | null) {
   return useQuery<Timeline>({ queryKey: pk(key, "timeline", baseline), queryFn: () => api.get(`/projects/${key}/timeline${qs({ baseline })}`),
     placeholderData: (prev) => prev });
+}
+
+// --- function orientation (docs/21): read-only views, a computation per request -----------------------------------
+
+/** Evidence per compliance requirement for a stored configuration; without one only the list of configurations. */
+export function useEvidence(key: string, variant: string | null) {
+  return useQuery<EvidenceView>({
+    queryKey: pk(key, "evidence", variant),
+    queryFn: () => api.get(`/projects/${encodeURIComponent(key)}/functional/evidence${qs({ variant })}`),
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** The same for an ad-hoc selection of feature codes (offer phase): nothing is stored. */
+export function useEvidenceSelection(key: string, selection: string[] | null) {
+  return useQuery<EvidenceView>({
+    queryKey: pk(key, "evidence-selection", selection),
+    queryFn: () => api.post(`/projects/${encodeURIComponent(key)}/functional/evidence`, { selection }),
+    enabled: selection !== null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useChains(key: string, variant: string | null) {
+  return useQuery<ChainList>({
+    queryKey: pk(key, "chains", variant),
+    queryFn: () => api.get(`/projects/${encodeURIComponent(key)}/functional/chains${qs({ variant })}`),
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useChain(key: string, chainKey: string, variant: string | null) {
+  return useQuery<ChainDetail, ApiError>({
+    queryKey: pk(key, "chain", chainKey, variant),
+    queryFn: () => api.get(`/projects/${encodeURIComponent(key)}/functional/chains/${encodeURIComponent(chainKey)}${qs({ variant })}`),
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useShelf(key: string) {
+  return useQuery<Shelf>({ queryKey: pk(key, "shelf"), queryFn: () => api.get(`/projects/${encodeURIComponent(key)}/functional/shelf`) });
 }

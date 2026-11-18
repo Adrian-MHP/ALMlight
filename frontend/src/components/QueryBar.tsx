@@ -334,7 +334,7 @@ function OptionPicker({ c, field, onChange, onDone, neg, header }: {
       {field?.free && (
         <Group gap={4} wrap="nowrap">
           <TextInput size="xs" style={{ flex: 1 }} placeholder={tx("Add a value…")} value={free} onChange={(e) => setFree(e.currentTarget.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && free.trim()) { toggle(field.id === "key" ? free.trim().toUpperCase() : free.trim()); setFree(""); } }}
+            onKeyDown={(e) => { if (e.key === "Enter" && free.trim()) { toggle(field.id === "key" || field.id === "document" ? free.trim().toUpperCase() : free.trim()); setFree(""); } }}
             data-testid="qedit-free" />
         </Group>
       )}

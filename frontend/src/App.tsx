@@ -35,6 +35,10 @@ import { TimelinePage } from "./pages/project/TimelinePage";
 import { TimesheetPage } from "./pages/project/TimesheetPage";
 import { CodePage } from "./pages/project/CodePage";
 import { ConnectorsPage } from "./pages/project/ConnectorsPage";
+import { EvidencePage } from "./pages/project/EvidencePage";
+import { ChainsPage } from "./pages/project/ChainsPage";
+import { ChainPage } from "./pages/project/ChainPage";
+import { ShelfPage } from "./pages/project/ShelfPage";
 import { NotFound } from "./components/NotFound";
 import { RouteError } from "./components/RouteError";
 
@@ -79,6 +83,10 @@ export const router = createBrowserRouter([
           { path: "timesheet", element: <TimesheetPage /> },
           { path: "code", element: <CodePage /> },
           { path: "connectors", element: <ConnectorsPage /> },
+          { path: "evidence", element: <EvidencePage /> },
+          { path: "chains", element: <ChainsPage /> },
+          { path: "chains/:chainKey", element: <ChainPage /> },
+          { path: "shelf", element: <ShelfPage /> },
         ] }],
       },
       { path: "/home", element: <Navigate to="/" replace /> },

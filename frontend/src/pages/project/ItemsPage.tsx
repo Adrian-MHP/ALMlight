@@ -16,7 +16,7 @@ import { ItemPreview } from "@/components/ItemPreview";
 import { ItemLink, StateBadge, TypeBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
 import { QueryBar } from "@/components/QueryBar";
-import { fmtRelative } from "@/lib/format";
+import { fmtRelative, fmtValue } from "@/lib/format";
 import { legacyToConditions, queryFields, topLeaves } from "@/lib/queryFields";
 import { ItemFormModal } from "./ItemFormModal";
 import { useProjectCtx } from "./ProjectLayout";
@@ -92,6 +92,7 @@ export function ItemsPage() {
     }
     if (f.type === "boolean") return v ? tx("Yes") : tx("No");
     if (f.type === "user") return users.find((u) => u.id === v)?.display_name ?? String(v);
+    if (f.type === "keyvalue") return fmtValue(v);
     if (Array.isArray(v)) return v.map((x) => f.options?.find((o) => o.key === x)?.label ?? x).join(", ");
     return String(v);
   };

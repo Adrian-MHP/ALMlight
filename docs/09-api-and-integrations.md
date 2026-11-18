@@ -143,6 +143,7 @@ attempts. Deliveries are logged per webhook.
 | Word / PDF | export of a document, live or from a baseline (`?baseline=<id>&fields=&links=`); Word in a customer template (`&template=<id>`) | `/projects/{k}/items/{key}/export.docx`, `/export.pdf` |
 | BOM | multi-level bill of materials as CSV/Excel (`?effective=YYYY-MM-DD`) | `/projects/{k}/items/{key}/bom.csv`, `/bom.xlsx` |
 | JUnit XML | import (creates a run), export of a test run | `POST /projects/{k}/test-runs/import-junit`, `GET /projects/{k}/test-runs/{run}/export-junit` |
+| Test run results | Excel, CSV, JSON (`ariadne-test-run/1`) | `GET /projects/{k}/test-runs/{run}/export.xlsx\|csv\|json` |
 
 ## 9.8 Reports and KPIs
 
@@ -242,7 +243,8 @@ curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/items/SE-10/attachmen
 | Watching | `GET /subscriptions`; `GET`/`PUT`/`DELETE /projects/{k}/items/{key}/watch` |
 | Open project | `PATCH /projects/{k}` with `open_role` (`viewer`, `contributor`, `reviewer` or `null`; manager): every signed-in user holds that role besides membership — the higher of both counts. `GET /projects` and `/auth/me` include such projects |
 | Saved views | `GET`/`POST /projects/{k}/queries`, `PUT`/`DELETE /projects/{k}/queries/{id}` (query keys as in the item list; `count` and `can_edit` in the list) |
-| Test execution | `PATCH /projects/{k}/test-runs/{run}/records/{id}` (`result` or `step_results`, `comment`), `POST …/records/{id}/defect` (`step`, `title`, `description`; one per record) |
+| Test execution | `PATCH /projects/{k}/test-runs/{run}/records/{id}` (`result` or `step_results`, `comment`, `duration_ms`, `defect`; **partial**: only what is sent changes), `POST …/records/{id}/defect` (`step`, `title`, `description`; one per record) — see [9.16](#916-test-runs-selection-pinning-metrics-exports-and-templates) for selection, summary, exports and templates |
+| Function orientation | `GET/POST /projects/{k}/functional/evidence`, `GET …/functional/chains[/{key}]`, `GET …/functional/shelf` — read-only, see [21](21-function-orientation.md#216-the-api) |
 | Risks | `GET /projects/{k}/risks` — matrix before/after mitigation, register, summary |
 | Plans | `GET /projects/{k}/plans`, `GET /projects/{k}/plans/{release}` — progress, status, burn-up, planned items; plan with `POST /links` (`planned_in`) |
 | BOM | `GET /projects/{k}/items/{key}/bom?effective=`, `/bom.csv`, `/bom.xlsx`, `GET /projects/{k}/items/{key}/where-used`; edit quantities with `PATCH /projects/{k}/links/{id}` (`attributes`) |
@@ -331,3 +333,68 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/me
 
 All upload imports preview by default when `dry_run` is omitted (since 0.8 also for the CSV, ReqIF and Word
 round-trip imports — see the beta report).
+
+## 9.16 Test runs: selection, pinning, metrics, exports and templates
+
+All paths are under `/api/v1/projects/{k}`; a run, test case, document, baseline or record of another project is
+always "not found" (404). Reading needs the viewer role, writing the contributor role; completed and aborted runs
+answer 423.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /test-runs?state=&q=&variant=&template=&limit=&offset=` | Runs with progress: `{items: [{key, title, state, state_label, run_kind, build, environment, variant, template, total, executed, passed, failed, blocked, skipped, pct, updated_at}], total, limit, offset}` |
+| `GET /test-runs/{run}/summary` | Progress, results, pass rate, defects, outdated, time, testers, sources and requirement coverage of one run |
+| `GET /test-runs/{run}/records` | The records, each with `pinned`, `follows_current`, `outdated`, `tested_version_label`, `source`, `baseline`, `document`, `deleted`, `position` |
+| `POST /test-runs/{run}/records` | `{test_cases: [keys]}` — unchanged; equals a `keys` selection |
+| `POST /test-runs/{run}/selection?dry_run=true` | Preview (default) or, with `dry_run=false`, add test cases from `keys`, a `document` (live or on a `baseline`) or a `query` |
+| `POST /test-runs/{run}/records/remove` | `{record_ids}` → `{removed, refused: [{id, reason}], records}`; records with a result, step results or a defect are refused (`has_result`) |
+| `POST /test-runs/from-template` | Create a run from a run template; nothing is created if its rule cannot be applied |
+| `POST /test-run-templates/{tpl}/preview` | What the template's rule selects now |
+| `GET /test-runs/{run}/export.xlsx` · `.csv` · `.json` | Results as Excel (sheets Summary, Records, Steps, Requirements, Defects; `?steps=false` drops Steps), CSV (the Records sheet, UTF-8 with BOM) or JSON (`"format": "ariadne-test-run/1"`) |
+| `GET /baselines?contains=KEY` | Baselines that hold a version of the item (e.g. a specification); `scope_is_document` marks those taken of that item |
+| `GET /items?ql=document:KEY` | Query field `document`: items contained in a document or section at any depth |
+
+```bash
+# preview the test cases of a specification on a baseline, then add them (pinned to the baseline's versions)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$ALM/projects/DEMO/test-runs/TR-3/selection?dry_run=true" \
+  -d '{"source": "document", "document": "SPEC-3", "baseline": "<baseline id>"}'
+curl -X POST ... "$ALM/projects/DEMO/test-runs/TR-3/selection?dry_run=false" -d '{... same body ...}'
+
+# a run from a template, with a parameter overridden
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$ALM/projects/DEMO/test-runs/from-template" \
+  -d '{"template": "TRT-1", "build": "1.5.0", "parameters": [{"key": "OS", "value": "Windows"}], "start": true}'
+```
+
+**Selection body** (`extra` fields are refused): `source` (`keys` | `document` | `query`), `keys`, `document` (key),
+`baseline` (id; omitted = the live document), `query` (`{q, ql, cond, state, type}` as the item list), `variant` and
+`apply_variant` (default: the run's own variant filters a document by applicability), `include_obsolete`,
+`only_released` (live only), `pin` (freeze the current versions of any source), `include` (the ticked subset of a
+preview). Candidates carry a `status`: `new`, `already_in_run`, `pinned_existing` (the record only followed the head and
+is now pinned to the version of this baseline / pin selection), `version_conflict` (the run has the case on another
+fixed version — pinned, or carrying evidence: a result, saved step results, a comment, a duration or a defect; the record is left alone), `obsolete_skipped`,
+`unreleased_skipped`, `deleted_skipped`. A key may also be an item id; a case named twice is one candidate. A selection from
+a baseline pins every record to the version in the baseline; a case deleted since is skipped. At most 5000 test cases
+per run.
+
+**Execution.** A pinned record's steps, step-result validation, defect text and exports use the pinned version and
+never move. An unpinned record follows the head until it carries evidence (a result, saved step results, a comment, a duration
+or a defect), then keeps that version (re-execution does not move it). `PATCH` is partial: `comment`, `duration_ms` and `defect` keep their value
+unless sent (`null` clears); a client that relied on omitting them to clear them must send `null`. Limits: `comment` ≤ 5000
+characters, `duration_ms` 0 … 2³¹−1, `defect` must be a problem report (the model's `defect_type`). A record with a
+result, saved step results, a comment, a duration or a defect cannot be removed. `result: "not_run"` resets the result
+but keeps the saved step results (evidence), so the record stays on its version; only an explicit `step_results: []`
+clears them (an existing result set without steps is kept), and the audit entry then keeps the previous step results
+(count and the first 50). `include` and `keys` accept item ids as well as keys. A template rule that is not a valid
+selection, or an unknown `variant` on `from-template`, is a 422 rule error and creates no run. Defects and results can
+no longer be added to a completed or aborted run (423). Text with a NUL character is refused anywhere with 422.
+
+**Templates.** `from-template` takes `{template, title, build, environment, variant, planned_date, parameters,
+baseline, start}`: fields the template shares with a run are copied, `parameters` are merged by key (the request wins),
+`baseline` is an id, `"live"` (ignore the template's baseline) or omitted. A template item that is obsolete answers 423; a
+model without the template type or link answers 422.
+
+**Exports** neutralise text that a spreadsheet would calculate (leading `= + - @`, tab or carriage return gets a
+leading `'`); the JSON keeps the text unchanged. A run with more than 50 000 step rows is refused with 422 unless
+exported with `steps=false`. The older item and report Excel exports do not do this yet (a known
+follow-up).

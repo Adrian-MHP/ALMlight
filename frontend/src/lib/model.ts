@@ -50,6 +50,20 @@ function localized(config: ProjectConfig): ProjectConfig {
   };
 }
 
+export interface FunctionViews { evidence: boolean; chains: boolean; shelf: boolean }
+
+/** Which function-orientation views a project's information model binds (evidence reuse, chains, the shelf). */
+export function functionViews(config: ProjectConfig): FunctionViews {
+  const sem = config.semantics;
+  const type = (k: string | null | undefined) => !!k && config.item_types.some((t) => t.key === k);
+  const link = (k: string | null | undefined) => !!k && config.link_types.some((l) => l.key === k);
+  return {
+    chains: type(sem.chain_type) && link(sem.chain_step_link),
+    evidence: (sem.evidence_types ?? []).some(type) && (sem.compliance_types ?? []).some(type) && link(sem.evidence_link),
+    shelf: link(sem.shelf_link),
+  };
+}
+
 export class Model {
   public config: ProjectConfig;
 
@@ -59,6 +73,12 @@ export class Model {
 
   type(key: string): ItemTypeDef | undefined {
     return this.config.item_types.find((t) => t.key === key);
+  }
+
+  /** Whether the project's menu offers a page (path segment under /p/{key}/); the model may hide some (hidden_pages).
+   *  Presentation only: a hidden page is still served at its address. */
+  offers(page: string): boolean {
+    return !(this.config.hidden_pages ?? []).includes(page);
   }
 
   typeLabel(key: string): string {

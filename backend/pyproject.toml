@@ -1,6 +1,6 @@
 [project]
 name = "almlight"
-version = "0.10.2"
+version = "0.11.0"
 description = "Lightweight engineering backbone (ALM/PLM)"
 requires-python = ">=3.12"
 

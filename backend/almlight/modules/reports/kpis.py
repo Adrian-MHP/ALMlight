@@ -24,6 +24,7 @@ from almlight.modules.projects.models import Project
 from almlight.modules.variants import expressions
 from almlight.modules.variants import service as variants_svc
 from almlight.modules.verification.models import TestRecord
+from almlight.modules.verification.service import pick_latest
 from almlight.modules.workflow.models import WorkflowEvent
 
 REUSED = ("reused", "standard", "purchased")
@@ -191,25 +192,26 @@ def retest_effort(db: Session, project: Project, variant_key: str | None = None)
     records = db.execute(
         select(TestRecord, Item.fields).join(Item, Item.id == TestRecord.run_id)
         .where(TestRecord.test_case_id.in_([t.id for t in tcs]), TestRecord.result != "not_run",
-               Item.deleted_at.is_(None))
+               Item.deleted_at.is_(None), Item.project_id == project.id)
         .order_by(TestRecord.executed_at.desc().nulls_last())
     ).all() if tcs else []
 
-    def latest(tc_id: uuid.UUID, vkey: str | None) -> TestRecord | None:
-        for rec, run_fields in records:
-            if rec.test_case_id != tc_id:
-                continue
-            run_variant = (run_fields or {}).get("variant")
-            if vkey is None or run_variant in (None, "", vkey):
-                return rec
-        return None
+    by_case: dict[uuid.UUID, list[tuple[TestRecord, Any]]] = {}
+    for rec, run_fields in records:  # grouped once, newest first within a case
+        by_case.setdefault(rec.test_case_id, []).append((rec, (run_fields or {}).get("variant")))
+
+    def latest(tc: Item, vkey: str | None) -> TestRecord | None:
+        """The result that counts: the newest on the case's current version, else the newest overall."""
+        mine = [rec for rec, run_variant in by_case.get(tc.id, [])
+                if vkey is None or run_variant in (None, "", vkey)]
+        return pick_latest(mine, tc.version_no)
 
     def evaluate(applicable: list[Item], vkey: str | None) -> dict[str, Any]:
         passed = failed = never = 0
         retest_ms = 0
         retest_keys = []
         for tc in applicable:
-            rec = latest(tc.id, vkey)
+            rec = latest(tc, vkey)
             current = (rec is not None and rec.result == "passed" and rec.test_case_version_no >= tc.version_no
                        and tc.id not in suspect_tcs)
             if current:

@@ -30,11 +30,23 @@ export function humanize(key: string): string {
   return key.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
 
+/** One pair of a keyvalue field as text: `OS = Linux`. */
+export function fmtKeyValue(p: { key: string; value: string }): string {
+  return `${p.key} = ${p.value}`;
+}
+
 /** A field value as one line of text — lists, test steps and a diagram canvas included. */
 export function fmtValue(v: unknown, empty = "–"): string {
   if (v === null || v === undefined || v === "") return empty;
   if (Array.isArray(v)) {
-    return v.map((x) => (x && typeof x === "object" ? Object.values(x).join(" → ") : String(x))).join(", ");
+    return v.map((x) => {
+      if (x && typeof x === "object") {
+        const pair = x as { key?: unknown; value?: unknown };   // a keyvalue pair
+        if (typeof pair.key === "string" && typeof pair.value === "string" && Object.keys(pair).length === 2) return `${pair.key} = ${pair.value}`;
+        return Object.values(x).join(" → ");
+      }
+      return String(x);
+    }).join(", ");
   }
   if (typeof v === "boolean") return v ? tx("Yes") : tx("No");
   if (typeof v === "object") {

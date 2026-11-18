@@ -3,7 +3,7 @@
 key: lean_requirements
 label: Lean Requirements & Test
 description: Requirements with levels, test cases, change requests and controlled documents.
-version: 1
+version: 2
 revision_scheme: letters
 
 item_types:
@@ -35,6 +35,31 @@ item_types:
       - {key: automation_id, label: Automation ID, type: string}
       - {key: steps, label: Steps, type: text}
       - {key: expected_result, label: Expected result, type: text}
+  - key: test_run
+    label: Test Run
+    prefix: TR
+    category: verification
+    workflow: test_run
+    description: Execution of a set of test cases against a build.
+    fields:
+      - {key: environment, label: Environment, type: string}
+      - {key: build, label: Build / sample, type: string}
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+  - key: test_run_template
+    label: Test Run Template
+    prefix: TRT
+    category: verification
+    workflow: simple
+    description: Properties and selection rule for new test runs.
+    fields:
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: environment, label: Environment, type: string}
+      - {key: build, label: Build / sample, type: string}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+      - {key: selection_document, label: Specification, type: string, help: Key of the specification whose test cases are selected}
+      - {key: selection_baseline, label: Specification baseline, type: string, pattern: "^[0-9a-fA-F-]{36}$", help: "Optional: freeze on this baseline (its id)"}
+      - {key: selection_query, label: Selection query, type: string, help: "Query language, e.g. type:test_case state:ready"}
   - key: change_request
     label: Change Request
     prefix: CR
@@ -58,6 +83,12 @@ link_types:
   - {key: affects, label: affects, reverse_label: affected by, sources: [change_request], targets: ["*"]}
   - {key: documented_by, label: documented by, reverse_label: documents, sources: ["*"], targets: [document]}
   - {key: relates_to, label: relates to, reverse_label: related to, editable_on_frozen_source: true}
+  - key: created_from
+    label: created from
+    reverse_label: template of
+    description: The template a test run was created from; the runs of one template form its group.
+    sources: [test_run]
+    targets: [test_run_template]
 
 workflows:
   - key: release
@@ -91,3 +122,64 @@ workflows:
         approval: {roles: [manager], count: 1, reject_to: open}
       - {key: reject, label: Reject, from: [open], to: rejected, min_role: manager, comment_required: true}
       - {key: done, label: Mark done, from: [approved], to: done}
+  - key: test_run
+    label: Test run lifecycle
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: in_progress, label: In Progress, category: in_progress, color: blue}
+      - {key: completed, label: Completed, category: closed, frozen: true, color: green}
+      - {key: aborted, label: Aborted, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [planned], to: in_progress}
+      - {key: complete, label: Complete, from: [in_progress], to: completed, guards: [all_records_executed]}
+      - {key: abort, label: Abort, from: [planned, in_progress], to: aborted, comment_required: true}
+  - key: simple
+    label: Active / Obsolete
+    states:
+      - {key: active, label: Active, category: draft, initial: true, color: blue}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: make_obsolete, label: Make obsolete, from: [active], to: obsolete, min_role: reviewer}
+      - {key: reactivate, label: Reactivate, from: [obsolete], to: active, min_role: reviewer}
+
+# Labels of the test run types in German (English labels are the keys); the user interface falls back to English
+# for anything not listed.
+translations:
+  de:
+    "Abort": "Abbrechen"
+    "Aborted": "Abgebrochen"
+    "Acceptance": "Abnahme"
+    "Active": "Aktiv"
+    "Active / Obsolete": "Aktiv / Obsolet"
+    "Automated": "Automatisiert"
+    "Build / sample": "Build / Muster"
+    "Complete": "Abschließen"
+    "Completed": "Abgeschlossen"
+    "Environment": "Umgebung"
+    "Execution of a set of test cases against a build.": "Ausführung einer Menge von Testfällen gegen einen Build."
+    "In Progress": "In Bearbeitung"
+    "Key of the specification whose test cases are selected": "Schlüssel der Spezifikation, deren Testfälle ausgewählt werden"
+    "Key/value pairs of this run, e.g. OS = Linux": "Schlüssel/Wert-Paare dieses Laufs, z. B. OS = Linux"
+    "Make obsolete": "Obsolet setzen"
+    "Manual": "Manuell"
+    "Obsolete": "Obsolet"
+    "Optional: freeze on this baseline (its id)": "Optional: auf diese Baseline einfrieren (ihre ID)"
+    "Parameters": "Parameter"
+    "Planned": "Geplant"
+    "Properties and selection rule for new test runs.": "Eigenschaften und Auswahlregel für neue Testläufe."
+    "Query language, e.g. type:test_case state:ready": "Abfragesprache, z. B. type:test_case state:ready"
+    "Reactivate": "Reaktivieren"
+    "Regression": "Regression"
+    "Release": "Release"
+    "Run kind": "Art des Laufs"
+    "Selection query": "Auswahlabfrage"
+    "Smoke": "Smoke-Test"
+    "Specification": "Spezifikation"
+    "Specification baseline": "Baseline der Spezifikation"
+    "Start": "Beginn"
+    "Test Run": "Testlauf"
+    "Test Run Template": "Testlauf-Vorlage"
+    "Test run lifecycle": "Lebenszyklus Testlauf"
+    "The template a test run was created from; the runs of one template form its group.": "Die Vorlage, aus der ein Testlauf erstellt wurde; die Läufe einer Vorlage bilden ihre Gruppe."
+    "created from": "erstellt aus"
+    "template of": "Vorlage von"

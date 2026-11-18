@@ -14,7 +14,7 @@ label: Systems Engineering (generic)
 description: >
   Requirements from stakeholder to module level, RFLP architecture, verification,
   closed-loop change management, variants and maturity tracking.
-version: 6
+version: 7
 revision_scheme: letters
 
 item_types:
@@ -289,6 +289,24 @@ item_types:
       - {key: build, label: Build / sample, type: string}
       - {key: variant, label: Variant, type: string, help: Key of the variant under test}
       - {key: planned_date, label: Planned date, type: date}
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+
+  - key: test_run_template
+    label: Test Run Template
+    prefix: TRT
+    category: verification
+    workflow: simple
+    description: Properties and selection rule for new test runs.
+    fields:
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: environment, label: Environment, type: string}
+      - {key: build, label: Build / sample, type: string}
+      - {key: variant, label: Variant, type: string, help: Key of the variant under test}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+      - {key: selection_document, label: Specification, type: string, help: Key of the specification whose test cases are selected}
+      - {key: selection_baseline, label: Specification baseline, type: string, pattern: "^[0-9a-fA-F-]{36}$", help: "Optional: freeze on this baseline (its id)"}
+      - {key: selection_query, label: Selection query, type: string, help: "Query language, e.g. type:test_case state:ready"}
 
   - key: problem_report
     label: Problem Report
@@ -502,6 +520,13 @@ link_types:
               problem_report, change_request, change_order, task]
     targets: [release]
 
+  - key: created_from
+    label: created from
+    reverse_label: template of
+    description: The template a test run was created from; the runs of one template form its group.
+    sources: [test_run]
+    targets: [test_run_template]
+
   - key: part_of
     label: part of
     reverse_label: contains
@@ -714,9 +739,18 @@ workflows:
 translations:
   de:
     "Hazard": "Gefährdung"
+    "Key of the specification whose test cases are selected": "Schlüssel der Spezifikation, deren Testfälle ausgewählt werden"
+    "Key/value pairs of this run, e.g. OS = Linux": "Schlüssel/Wert-Paare dieses Laufs, z. B. OS = Linux"
     "Malfunction": "Fehlfunktion"
     "Operational situation": "Betriebssituation"
     "Hazardous event": "Gefährdungsereignis"
+    "Optional: freeze on this baseline (its id)": "Optional: auf diese Baseline einfrieren (ihre ID)"
+    "Parameters": "Parameter"
+    "Properties and selection rule for new test runs.": "Eigenschaften und Auswahlregel für neue Testläufe."
+    "Query language, e.g. type:test_case state:ready": "Abfragesprache, z. B. type:test_case state:ready"
+    "Regression": "Regression"
+    "Run kind": "Art des Laufs"
+    "Selection query": "Auswahlabfrage"
     "Severity S (0-3)": "Schwere S (0-3)"
     "Exposure E (0-4)": "Häufigkeit E (0-4)"
     "Controllability C (0-3)": "Kontrollierbarkeit C (0-3)"
@@ -966,9 +1000,11 @@ translations:
     "Severity (S)": "Bedeutung (B)"
     "Severity after mitigation": "Bedeutung nach Maßnahmen"
     "Should": "Soll"
+    "Smoke": "Smoke-Test"
     "Software": "Software"
     "Source": "Quelle"
     "Specification": "Spezifikation"
+    "Specification baseline": "Baseline der Spezifikation"
     "Stakeholder Requirement": "Stakeholder-Anforderung"
     "Stakeholder specification": "Stakeholder-Spezifikation"
     "Standard": "Standard"
@@ -995,6 +1031,7 @@ translations:
     "Test": "Test"
     "Test Case": "Testfall"
     "Test Run": "Testlauf"
+    "Test Run Template": "Testlauf-Vorlage"
     "Test case lifecycle": "Lebenszyklus Testfall"
     "Test level": "Teststufe"
     "Test name in CI results (e.g. JUnit classname.name)": "Testname in CI-Ergebnissen (z. B. JUnit classname.name)"
@@ -1002,6 +1039,7 @@ translations:
     "Test specification": "Testspezifikation"
     "Test steps": "Testschritte"
     "The function, element or interface a risk applies to.": "Die Funktion, das Element oder die Schnittstelle, auf die sich ein Risiko bezieht."
+    "The template a test run was created from; the runs of one template form its group.": "Die Vorlage, aus der ein Testlauf erstellt wurde; die Läufe einer Vorlage bilden ihre Gruppe."
     "Thermal": "Thermisch"
     "Unit": "Einheit"
     "Validation": "Validierung"
@@ -1019,6 +1057,7 @@ translations:
     "connects": "verbindet"
     "contained in": "enthalten in"
     "contains": "enthält"
+    "created from": "erstellt aus"
     "depends on": "hängt ab von"
     "derives from": "abgeleitet von"
     "documented by": "dokumentiert durch"
@@ -1045,5 +1084,6 @@ translations:
     "requires": "erfordert"
     "risk for": "Risiko für"
     "satisfies": "erfüllt"
+    "template of": "Vorlage von"
     "verified by": "verifiziert durch"
     "verifies": "verifiziert"

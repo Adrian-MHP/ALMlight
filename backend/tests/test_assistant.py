@@ -8,6 +8,7 @@ import httpx
 import pytest
 from conftest import new_item
 from sqlalchemy import select
+from test_functional import Product
 
 from almlight.core.config import get_settings
 from almlight.core.errors import ValidationFailed
@@ -669,3 +670,106 @@ def test_a_proposal_also_arrives_through_the_stream(team, project, configured, m
     assert events[0] == {"type": "applied", "count": 1}
     assert events[-1]["type"] == "done" and events[-1]["pending"] == []
     assert c.get(f"/projects/{project}/items?q=Streamed")["total"] == 1
+
+
+# --- function orientation: evidence per configuration and functional chains ---------------------------------------
+
+
+def _answer_of(out) -> dict:
+    return json.loads([m for m in out["messages"] if m["role"] == "tool"][-1]["content"])
+
+
+def test_evidence_and_chain_tools_exist_only_where_the_model_binds_them(admin, make_user, project, configured,
+                                                                        monkeypatch):
+    s = Product(admin, make_user)
+    fake = model(monkeypatch, llm.Reply(content="Hello."))
+    tid = thread_of(s.v, "RS")
+    s.v.post(f"/projects/RS/assistant/threads/{tid}/messages", {"text": "What can you do?"})
+    assert {"evidence_coverage", "functional_chain"} <= fake.tool_names  # a viewer may read them
+    shown = [t["name"] for t in s.v.get("/projects/RS/assistant")["tools"]]
+    assert "evidence_coverage" in shown and "functional_chain" in shown and "create_item" not in shown
+    # the generic template binds neither: the model is not offered tools that could only answer "not available"
+    generic = [t["name"] for t in admin.get(f"/projects/{project}/assistant")["tools"]]
+    assert "evidence_coverage" not in generic and "functional_chain" not in generic
+    assert tools.BY_NAME["evidence_coverage"].writes is False and tools.BY_NAME["functional_chain"].writes is False
+
+
+def test_it_reads_the_evidence_status_of_a_configuration(admin, make_user, configured, monkeypatch):
+    s = Product(admin, make_user)
+    s.features()
+    ok, draft, unscoped = s.req("Surge immunity"), s.req("Display emissions"), s.req("Fire behaviour")
+    s.evidence("Lab report", ok, applicability="ECO")
+    s.evidence("Display emissions, draft", draft, applicability="ECO", accepted=False)
+    s.evidence("Fire behaviour memo", unscoped)  # accepted, but it does not say for which configuration
+    eco = s.variant("Eco", "UNIT", "ECO")
+    fake = model(monkeypatch, call("evidence_coverage", {"variant": eco}), llm.Reply(content="."))
+    tid = thread_of(s.v, "RS")
+    ask = lambda text: s.v.post(f"/projects/RS/assistant/threads/{tid}/messages", {"text": text})  # noqa: E731
+    out = _answer_of(ask("How does Eco look?"))
+    assert out["variant"]["key"] == eco and out["summary"]["available"] == 1 and out["summary"]["missing"] == 1
+    assert out["summary"]["in_progress"] == 1 and out["summary"]["unscoped_evidence"] == 1
+    rows = {r["key"]: r for r in out["not_available"]}  # only what still needs work
+    assert set(rows) == {draft, unscoped} and ok not in rows
+    assert rows[draft]["status"] == "in_progress" and rows[unscoped]["status"] == "missing"
+    note = rows[unscoped]["evidence"][0]
+    assert note["scope_not_stated"] is True and note["applicable"] is False
+    assert out["not_shown"] == 0 and "legend" in out
+
+    fake.replies = [call("evidence_coverage", {"features": ["UNIT", "ECO"]}, cid="e2"), llm.Reply(content=".")]
+    adhoc = _answer_of(ask("And for an offer with UNIT and ECO?"))
+    assert adhoc["variant"] is None and adhoc["summary"] == out["summary"]
+
+    fake.replies = [call("evidence_coverage", {}, cid="e3"), llm.Reply(content=".")]
+    listing = _answer_of(ask("Which configurations are there?"))
+    assert [v["key"] for v in listing["variants"]] == [eco] and listing["variants"][0]["reuse_pct"] == 33
+
+    # a selection is bounded like the REST API: 500 codes of 100 characters
+    too_many = {"features": [f"F{i}" for i in range(501)]}
+    fake.replies = [call("evidence_coverage", too_many, cid="e5"), llm.Reply(content=".")]
+    assert "at most 500 feature codes" in _answer_of(ask("Everything"))["error"]
+    fake.replies = [call("evidence_coverage", {"features": ["A" * 101]}, cid="e6"), llm.Reply(content=".")]
+    assert "at most 500 feature codes of at most 100 characters" in _answer_of(ask("A long one"))["error"]
+    fake.replies = [call("evidence_coverage", {"features": [f"F{i}" for i in range(500)]}, cid="e7"),
+                    llm.Reply(content=".")]
+    assert "error" not in _answer_of(ask("Exactly at the limit"))  # unknown codes are reported, not refused
+    fake.replies = [call("evidence_coverage", {"variant": "VAR-99"}, cid="e4"), llm.Reply(content=".")]
+    assert "not found" in _answer_of(ask("And VAR-99?"))["error"]  # the model learns, the conversation goes on
+
+
+def test_it_reads_a_functional_chain_with_its_steps_and_gaps(admin, make_user, configured, monkeypatch):
+    s = Product(admin, make_user)
+    s.features()
+    fn = s.item("function", "Provide comfort")
+    se, iface = s.item("system_element", "Housing panel"), s.item("interface", "Housing-frame interface")
+    chain = s.item("functional_chain", "Outdoor housing chain")
+    s.link("delivers", chain, fn)
+    s.link("involves", chain, se, step=2, role="transmits")
+    s.link("involves", chain, iface, step=1, role="introduces the signal")
+    req = s.item("system_requirement", "The housing closes with one hand")
+    s.link("satisfies", fn, req)
+    fake = model(monkeypatch, call("functional_chain", {}), llm.Reply(content="."))
+    tid = thread_of(s.v, "RS")
+    ask = lambda text: s.v.post(f"/projects/RS/assistant/threads/{tid}/messages", {"text": text})  # noqa: E731
+    listing = _answer_of(ask("Which chains are there?"))
+    assert listing["evidence_scope"] == "any"
+    assert "not that it is valid for a particular configuration" in listing["note"]
+    row = listing["chains"][0]
+    assert row["key"] == chain and row["steps"] == 2 and row["requirements"] == 1 and row["gaps"] >= 2
+    assert row["verification"] == "none" and row["evidence_status"] == "not_required"
+
+    fake.replies = [call("functional_chain", {"key": chain}, cid="c2"), llm.Reply(content=".")]
+    detail = _answer_of(ask("Tell me about it"))
+    assert [(st["step"], st["key"]) for st in detail["steps"]] == [(1, iface), (2, se)]
+    assert detail["steps"][0]["role"] == "introduces the signal" and detail["summary"]["requirements"] == 1
+    assert "note" in detail and detail["evidence_scope"] == "any"
+    eco = s.variant("Eco", "UNIT", "ECO")
+    fake.replies = [call("functional_chain", {"key": chain, "variant": eco}, cid="c4"), llm.Reply(content=".")]
+    configured_answer = _answer_of(ask("And for Eco?"))
+    assert "note" not in configured_answer and configured_answer["evidence_scope"] == "configuration"
+    fake.replies = [call("functional_chain", {"key": chain}, cid="c5"), llm.Reply(content=".")]
+    _answer_of(ask("Once more without"))
+    kinds = {(g["kind"], g["key"]) for g in detail["gaps"]}
+    assert ("requirement_without_test", req) in kinds and ("function_without_element", fn) in kinds
+
+    fake.replies = [call("functional_chain", {"key": req}, cid="c3"), llm.Reply(content=".")]
+    assert "not found" in _answer_of(ask("Is the requirement a chain?"))["error"]  # an item that is not a chain

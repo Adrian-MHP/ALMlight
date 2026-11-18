@@ -33,6 +33,7 @@ from almlight.core.config import get_settings
 from almlight.core.errors import ValidationFailed
 from almlight.modules.connectors.base import ExtModel, ExtObject, ExtRelation, Suggestion
 from almlight.modules.integrations.models import ExternalRef
+from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
 from almlight.modules.projects.models import Project
@@ -468,7 +469,8 @@ def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
             for f in project.model.item_type(t).fields:  # type: ignore[union-attr]
                 v = it.fields.get(f.key)
                 if v not in (None, "", []) and f.type not in ("text", "steps"):
-                    tags[f.label] = ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+                    tags[f.label] = (keyvalue_text(v) if f.type == "keyvalue" else
+                                     ", ".join(map(str, v)) if isinstance(v, list) else str(v))
             for k, v in tags.items():
                 tid = _xmi_id("{" + str(uuid.uuid5(NS, f"tag:{it.id}:{k}")).upper() + "}")
                 out.append(f'<tag xmi:id="{tid}" name={quoteattr(k)} value={quoteattr(v)} modelElement="{xid}"/>')

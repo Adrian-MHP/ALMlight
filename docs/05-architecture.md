@@ -56,7 +56,8 @@ backend/almlight/
     workflow/      workflow engine, guards, effects, approvals, e-signatures
     baselines/     snapshots, compare
     variants/      expressions (parser), feature model, validation, 150% resolve
-    verification/  test records, JUnit import, verification status, coverage, maturity
+    verification/  test records and their selection (keys, document, baseline, query), run templates, metrics and
+                   exports, JUnit import, verification status, coverage, maturity
     io/            CSV/Excel, ReqIF export/import, Word/PDF rendering, project archive
     reports/       user-defined reports (widgets), KPI calculations, templates
     branches/      document branches and 3-way merge
@@ -71,6 +72,7 @@ backend/almlight/
     worklog/       time records, timesheet, spent/remaining effort
     assistant/     AI assistant: conversation, tool calling over the normal services, confirmed changes
     diagrams/      architecture diagrams: views over the model (nodes show items, edges are links), SVG
+    functional/    function orientation: evidence per configuration, functional chains, the shelf (read-only views)
     vcs/           Git repositories: bare mirrors (git CLI), commit index, linked revisions, browsing, branches
     connectors/    connector framework (neutral model + import pipeline): Enterprise Architect, medini analyze,
                    SysML v2 API
@@ -105,6 +107,7 @@ See the [ADRs](adr/). In short:
 | Hosting | Compose on your own machine, or one managed container (one replica) with managed PostgreSQL ([ADR-0033](adr/0033-managed-hosting-on-container-apps.md)) |
 | AI assistant | Tool calling over the existing services, changes only after confirmation ([ADR-0034](adr/0034-ai-assistant-tools-and-confirmation.md)) |
 | Architecture | Diagrams are views over the project's own model, edges are real links ([ADR-0035](adr/0035-diagrams-as-views-over-the-model.md)) |
+| Function orientation | Evidence reuse, functional chains and the shelf are read-only views bound through `semantics` ([ADR-0036](adr/0036-function-orientation-as-views.md)) |
 | Security | Local users, cookie sessions, API tokens, OIDC single sign-on ([ADR-0010](adr/0010-authentication.md), [ADR-0024](adr/0024-single-sign-on-oidc.md)) |
 | Branching | Change-scoped revisions now; document branches later ([ADR-0011](adr/0011-branching-strategy.md)) |
 | Integration | Webhooks in/out, external refs, outbox ([ADR-0012](adr/0012-integration-strategy.md)) |

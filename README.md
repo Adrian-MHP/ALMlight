@@ -51,6 +51,11 @@ ALMlight.)*
   changed through *Revise*.
 - **Traceability**: typed links with rules, suspect links when a linked item changes, impact analysis, a trace
   matrix and coverage from stakeholder needs to test results.
+- **Function orientation**: for a configurable product line with mandatory evidence — which evidence is already
+  valid for a new configuration and what that saves in physical tests, along each functional chain where it breaks,
+  and a shelf of function building blocks against platforms and offer levels. Read-only views over the item and
+  link model, bound through the information model, so a project offers them only where its model asks for them
+  ([guide](docs/21-function-orientation.md), [solution library](docs/22-solution-library.md)).
 - **Architecture diagrams**: views of the project's own model — put elements, functions and interfaces on a
   canvas, draw relationships that *are* real links (with the model's rules), arrange them in layers, and export
   the picture as SVG. An element lives in the model and may appear on many diagrams; taking it off one changes
@@ -247,7 +252,9 @@ calculator.
 | [Azure Container Apps](docs/18-azure-container-apps.md) | Running Ariadne in an Azure resource group with company sign-in |
 | [AI assistant](docs/19-ai-assistant.md) | What the assistant can do, how changes are confirmed, permissions, configuration |
 | [Architecture diagrams](docs/20-architecture-diagrams.md) | Modelling in Ariadne compared with EA, Cameo and ArchiMate; diagrams as views over the model |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0035 |
+| [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
+| [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0036 |
 
 ## Technology
 
@@ -264,15 +271,22 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 262 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 422 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 61 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 109 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.10.2: **test runs as JUnit XML** — a run can be downloaded from Verification and imports again with the same results, and the import reports ambiguous automation IDs and takes build, environment and variant from the file ([guide](docs/09-api-and-integrations.md)); on top of 0.10 (**architecture diagrams** — views of the project's own model, where a drawn relationship is a
+Version 0.11.0: **test runs reworked** — test cases are added from the run itself (project picker, a test
+specification, or a baseline of it with the versions frozen), runs carry kind and parameters, are created from run
+templates, show their metrics on the overview and export to Excel, CSV, JSON and JUnit XML
+([guide](docs/09-api-and-integrations.md), [ADR-0037](docs/adr/0037-test-run-selection-pinning-and-templates.md)); and
+**function orientation** — functional chains, evidence reuse per configuration and the shelf of function building
+blocks, with a neutral process template and a fictional demo project, collected in a
+[solution library](docs/22-solution-library.md) for customer demos ([guide](docs/21-function-orientation.md)); on top
+of 0.10.2 (**test runs as JUnit XML**, a run downloads and imports again with the same results), 0.10 (**architecture diagrams** — views of the project's own model, where a drawn relationship is a
 real link ([guide](docs/20-architecture-diagrams.md)); the demo project carries three of them), 0.9 (an **AI assistant** that answers from the
 project's data and proposes changes you confirm, [guide](docs/19-ai-assistant.md)) and 0.8 (sign-in protection, projects open to every signed-in user,
 revisions picked from the repository, running on Azure Container Apps — [guide](docs/18-azure-container-apps.md)):
@@ -283,5 +297,8 @@ interface), 0.6 (query builder and
 query language, bulk edit, Kanban boards, plans with capacity, Gantt timeline with critical path, workflow viewer),
 0.5 (tests, risks, BOM, files, notifications, Word templates, SSO)
 and 0.4 (rich text, real-time co-editing, live documents with time travel, branches, reports, Word/ReqIF round trips).
+Not yet released: **function orientation** (evidence reuse per configuration, functional chains, the shelf —
+[guide](docs/21-function-orientation.md)), the `function_oriented` process template with a fictional demo project, and
+the [solution library](docs/22-solution-library.md) for tailoring customer demos.
 How it compares with Polarion and Teamcenter: [feature catalogue](docs/13-feature-catalogue.md). Next increments:
 [roadmap](docs/06-mvp-scope-roadmap.md).

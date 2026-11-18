@@ -15,7 +15,7 @@ def test_demo_seed_is_consistent_and_idempotent(db, admin):
     cov = admin.get("/projects/DEMO/coverage?type=system_requirement")
     assert cov["total"] == 8 and cov["allocated_pct"] == 88  # the NAMUR requirement is not allocated yet
     assert admin.get("/admin/audit/verify")["ok"] is True
-    assert len(admin.get("/projects/DEMO/baselines")) == 4  # concept, document review, collection, schedule
+    assert len(admin.get("/projects/DEMO/baselines")) == 5  # concept, document review, collection, schedule, tests
     hart = admin.get("/projects/DEMO/variants/VAR-2/resolve")
     titles = {i["title"] for i in hart["included"]}
     assert "Provide HART communication" in titles and "Provide an IO-Link interface" not in titles
@@ -108,3 +108,29 @@ def test_demo_backbone_content(db, admin, app):
     mention = next(n for n in notes if n["kind"] == "mention")
     assert mention["item_key"].startswith("SYS-")  # the commented requirement, not the document
     assert rita.get("/projects/DEMO/queries")[0]["name"] == "Unverified system requirements"
+
+
+def test_demo_shows_test_runs_from_a_specification_with_a_pinned_outdated_record(db, admin):
+    """The test-run features are visible out of the box: a test specification, its baseline, a run template with a
+    selection rule, and a run created from the baseline (pinned) in which one test case has changed since."""
+    from almlight.seed.demo import seed_demo
+
+    seed_demo(db)
+    spec = next(i for i in admin.get("/projects/DEMO/items?type=specification")["items"]
+                if i["title"].startswith("Test Specification"))
+    assert admin.get(f"/projects/DEMO/items/{spec['key']}")["fields"]["doc_kind"] == "test_specification"
+    contained = [lk["other"]["key"] for lk in admin.get(f"/projects/DEMO/items/{spec['key']}/links")
+                 if lk["type"] == "contains"]
+    assert len(contained) == 5 and all(k.startswith("TC-") for k in contained)  # existing demo test cases
+    baseline = next(b for b in admin.get("/projects/DEMO/baselines") if b["name"] == "Test specification v1")
+    template = admin.get("/projects/DEMO/items?type=test_run_template")["items"]
+    assert [t["title"] for t in template] == ["Regression run — transmitter test specification"]
+    assert admin.get(f"/projects/DEMO/items/{template[0]['key']}")["fields"]["selection_document"] == spec["key"]
+    preview = admin.post(f"/projects/DEMO/test-run-templates/{template[0]['key']}/preview", {})
+    assert preview["source"] == "document" and len(preview["candidates"]) == 5  # the rule selects the five cases
+    runs = sorted(admin.get("/projects/DEMO/items?type=test_run")["items"], key=lambda r: r["key"])
+    assert [r["title"] for r in runs] == ["Lab verification run 1", "Regression run 1 (pinned to test specification v1)"]
+    records = admin.get(f"/projects/DEMO/test-runs/{runs[1]['key']}/records")
+    assert len(records) == 5 and all(r["pinned"] and r["baseline"]["id"] == baseline["id"] for r in records)
+    assert [r["test_case"] for r in records if r["outdated"]] == ["TC-4"]  # revised after the baseline
+    assert sorted(r["result"] for r in records) == ["not_run", "not_run", "not_run", "passed", "passed"]

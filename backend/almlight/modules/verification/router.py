@@ -3,95 +3,138 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
-from almlight.core.deps import current_user
+from almlight.core.deps import current_user, ui_locale
 from almlight.core.errors import ValidationFailed
-from almlight.core.schemas import UserDirectory
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.projects.access import get_project
-from almlight.modules.verification import service
+from almlight.modules.verification import export, metrics, selection, service, templates
+from almlight.modules.verification.schemas import FromTemplateIn, Key, PreviewIn, RemoveRecordsIn, SelectionIn
 
 router = APIRouter(prefix="/projects/{project_key}", tags=["verification"])
 MAX_JUNIT = 20 * 1024 * 1024
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class AddCasesIn(BaseModel):
-    test_cases: list[str] = Field(description="Test case keys")
+    test_cases: list[Key] = Field(description="Test case keys or ids", max_length=1000)
 
 
 class StepResultIn(BaseModel):
-    result: str = "not_run"
-    actual: str | None = None
-    comment: str | None = None
+    result: str = Field(default="not_run", max_length=16)
+    actual: str | None = Field(default=None, max_length=20_000)
+    comment: str | None = Field(default=None, max_length=20_000)
 
 
 class ResultIn(BaseModel):
-    result: str | None = Field(default=None, description="Omit (or 'auto') to derive it from the step results")
-    comment: str | None = None
-    duration_ms: int | None = None
-    defect: str | None = Field(default=None, description="Key of a problem report")
-    step_results: list[StepResultIn] | None = None
+    """Partial update: only the fields present in the request change (``null`` clears ``comment``, ``duration_ms``
+    and ``defect``)."""
+
+    result: str | None = Field(default=None, max_length=16,
+                               description="Omit (or 'auto') to derive it from the step results")
+    comment: str | None = Field(default=None, max_length=5000)
+    duration_ms: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    defect: str | None = Field(default=None, max_length=40, description="Key of a problem report")
+    step_results: list[StepResultIn] | None = Field(default=None, max_length=300)
 
 
 class DefectIn(BaseModel):
-    title: str | None = None
-    description: str | None = None
-    step: int | None = Field(default=None, description="1-based number of the failed step")
+    title: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=20_000)
+    step: int | None = Field(default=None, ge=1, le=300, description="1-based number of the failed step")
 
 
 def _records(db: Session, project, run) -> list[dict[str, Any]]:
-    users = UserDirectory(db)
-    defect_keys = {}
-    rows = service.records_of(db, run)
-    ids = [r.defect_id for r, _ in rows if r.defect_id]
-    if ids:
-        from sqlalchemy import select
+    return service.records_view(db, project, run)
 
-        from almlight.modules.items.models import Item
 
-        defect_keys = dict(db.execute(select(Item.id, Item.key).where(Item.id.in_(ids))).all())
-    return [{"id": str(r.id), "test_case": tc.key, "title": tc.title, "result": r.result, "comment": r.comment,
-             "tested_version": f"{r.test_case_revision}", "tested_version_no": r.test_case_version_no,
-             "current_version": tc.version_label, "outdated": r.test_case_version_no < tc.version_no,
-             "duration_ms": r.duration_ms, "executed_by": users.ref(r.executed_by),
-             "executed_at": r.executed_at.isoformat() if r.executed_at else None,
-             "steps": service.steps_of(db, project, r, tc), "step_results": r.step_results or [],
-             "defect": defect_keys.get(r.defect_id)}
-            for r, tc in rows]
+def _download(content: bytes, filename: str, media_type: str) -> Response:
+    return Response(content, media_type=media_type,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/test-runs", summary="Test runs with their progress")
+def list_runs(project_key: str, state: list[str] | None = Query(default=None), q: str | None = None,
+              variant: str | None = None, template: str | None = Query(default=None, description="Template key"),
+              limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
+              user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+    project = get_project(db, project_key, user)
+    return metrics.runs_list(db, project, user, states=state, q=q, variant=variant, template=template, limit=limit,
+                             offset=offset)
+
+
+@router.get("/test-runs/{run_key}/summary", summary="Progress, results, defects, time and coverage of a run")
+def run_summary(project_key: str, run_key: str, user: User = Depends(current_user),
+                db: Session = Depends(get_db)) -> dict[str, Any]:
+    project = get_project(db, project_key, user)
+    return metrics.run_summary(db, project, service.require_run(db, project, run_key))
 
 
 @router.get("/test-runs/{run_key}/records")
 def list_records(project_key: str, run_key: str, user: User = Depends(current_user),
                  db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user)
-    return _records(db, project, items_svc.get_item(db, project, run_key))
+    return _records(db, project, service.require_run(db, project, run_key))
 
 
 @router.post("/test-runs/{run_key}/records")
 def add_records(project_key: str, run_key: str, body: AddCasesIn, user: User = Depends(current_user),
                 db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Add test cases by key (at their current version); equivalent to a ``keys`` selection."""
     project = get_project(db, project_key, user, "contributor")
-    run = items_svc.get_item(db, project, run_key)
-    cases = [items_svc.get_item(db, project, k) for k in body.test_cases]
-    service.add_test_cases(db, project, user, run, cases)
+    run = service.require_run(db, project, run_key)
+    selection.apply(db, project, user, run, SelectionIn(source="keys", keys=body.test_cases))
     db.commit()
     return _records(db, project, run)
+
+
+@router.post("/test-runs/{run_key}/selection", summary="Preview (dry run) or add a selection of test cases")
+def select_cases(project_key: str, run_key: str, body: SelectionIn,
+                 dry_run: bool = Query(default=True, description="true (default): preview only; false: add"),
+                 user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Sources: ``keys``, ``document`` (live, or frozen on a ``baseline``), ``query``. A selection from a baseline
+    pins every record to the baseline's version; ``pin`` freezes the current versions of any source."""
+    project = get_project(db, project_key, user, "contributor")
+    run = service.require_run(db, project, run_key)
+    if dry_run:
+        return selection.to_json(selection.resolve(db, project, run, body, user), dry_run=True)
+    applied = selection.apply(db, project, user, run, body)
+    db.commit()
+    return {**selection.to_json(applied.resolved, dry_run=False, added=applied.added),
+            "records": _records(db, project, run)}
+
+
+@router.post("/test-runs/{run_key}/records/remove", summary="Remove test cases that have no result yet")
+def remove_records(project_key: str, run_key: str, body: RemoveRecordsIn, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Records with a result, step results or a defect are refused (``has_result``): they are evidence."""
+    project = get_project(db, project_key, user, "contributor")
+    run = service.require_run(db, project, run_key)
+    removed, refused = service.remove_records(db, project, user, run, body.record_ids)
+    db.commit()
+    return {"removed": removed, "refused": refused, "records": _records(db, project, run)}
 
 
 @router.patch("/test-runs/{run_key}/records/{record_id}")
 def set_result(project_key: str, run_key: str, record_id: uuid.UUID, body: ResultIn,
                user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user, "contributor")
-    run = items_svc.get_item(db, project, run_key)
-    defect = items_svc.get_item(db, project, body.defect) if body.defect else None
-    service.set_result(db, project, user, run, record_id, result=body.result, comment=body.comment,
-                       duration_ms=body.duration_ms, defect=defect,
+    run = service.require_run(db, project, run_key)
+    given = body.model_fields_set
+    extra: dict[str, Any] = {}
+    if "comment" in given:
+        extra["comment"] = body.comment
+    if "duration_ms" in given:
+        extra["duration_ms"] = body.duration_ms
+    if "defect" in given:
+        extra["defect"] = items_svc.get_item(db, project, body.defect) if body.defect else None
+    service.set_result(db, project, user, run, record_id, result=body.result, **extra,
                        step_results=[s.model_dump() for s in body.step_results] if body.step_results is not None
                        else None)
     db.commit()
@@ -103,11 +146,33 @@ def set_result(project_key: str, run_key: str, record_id: uuid.UUID, body: Resul
 def raise_defect(project_key: str, run_key: str, record_id: uuid.UUID, body: DefectIn,
                  user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user, "contributor")
-    run = items_svc.get_item(db, project, run_key)
+    run = service.require_run(db, project, run_key)
     defect = service.raise_defect(db, project, user, run, record_id, title=body.title, description=body.description,
                                   step=body.step)
     db.commit()
     return {"defect": defect.key, "records": _records(db, project, run)}
+
+
+@router.post("/test-runs/from-template", status_code=201, summary="Create a test run from a run template")
+def from_template(project_key: str, body: FromTemplateIn, user: User = Depends(current_user),
+                  db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Copies the fields the template shares with a run, merges ``parameters`` by key (the request wins), applies the
+    template's selection rule once and links the run to the template (``created_from``). Nothing is created if the
+    rule cannot be applied."""
+    project = get_project(db, project_key, user, "contributor")
+    result = templates.instantiate(db, project, user, body)
+    db.commit()
+    return result
+
+
+@router.post("/test-run-templates/{template_key}/preview", summary="What the template's selection rule selects now")
+def preview_template(project_key: str, template_key: str, body: PreviewIn | None = None,
+                     user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+    project = get_project(db, project_key, user, "contributor")
+    templates.require_enabled(project)
+    body = body or PreviewIn()
+    return templates.preview(db, project, user, templates.get_template(db, project, template_key),
+                             baseline=body.baseline, variant=body.variant)
 
 
 @router.post("/test-runs/import-junit", summary="Create a test run from CI results (JUnit XML)")
@@ -127,11 +192,38 @@ def import_junit(project_key: str, file: UploadFile = File(...), title: str | No
             "ambiguous": result["ambiguous"], "unmatched_total": result["unmatched_total"]}
 
 
+def _export(db: Session, project_key: str, run_key: str, user: User, steps: bool):
+    project = get_project(db, project_key, user)
+    run = service.require_run(db, project, run_key)
+    return run, export.run_export_model(db, project, run, steps=steps)
+
+
+@router.get("/test-runs/{run_key}/export.xlsx", summary="Export a test run as an Excel workbook")
+def export_xlsx(project_key: str, run_key: str, steps: bool = True, user: User = Depends(current_user),
+                db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
+    run, model = _export(db, project_key, run_key, user, steps)
+    return _download(export.export_xlsx(model, locale), f"{run.key}-results.xlsx", XLSX)
+
+
+@router.get("/test-runs/{run_key}/export.csv", summary="Export the records of a test run as CSV")
+def export_csv(project_key: str, run_key: str, user: User = Depends(current_user),
+               db: Session = Depends(get_db)) -> Response:
+    run, model = _export(db, project_key, run_key, user, False)
+    return _download(export.export_csv(model), f"{run.key}-results.csv", "text/csv; charset=utf-8")
+
+
+@router.get("/test-runs/{run_key}/export.json", summary="Export a test run as JSON (ariadne-test-run/1)")
+def export_json(project_key: str, run_key: str, steps: bool = True, user: User = Depends(current_user),
+                db: Session = Depends(get_db)) -> Response:
+    run, model = _export(db, project_key, run_key, user, steps)
+    return _download(export.export_json(model), f"{run.key}-results.json", "application/json")
+
+
 @router.get("/test-runs/{run_key}/export-junit", summary="Export a test run as JUnit XML")
 def export_junit(project_key: str, run_key: str, user: User = Depends(current_user),
                  db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
-    run = items_svc.get_item(db, project, run_key)
+    run = service.require_run(db, project, run_key)
     content = service.export_junit(db, project, run)
     return Response(content, media_type="application/xml",
                     headers={"Content-Disposition": f'attachment; filename="{run.key}-junit.xml"'})

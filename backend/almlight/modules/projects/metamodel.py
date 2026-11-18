@@ -22,7 +22,7 @@ ROLE_RANK: dict[str, int] = {"viewer": 0, "contributor": 1, "reviewer": 2, "mana
 
 FieldType = Literal[
     "string", "text", "integer", "number", "boolean", "date", "enum", "multienum", "tags", "user", "url", "steps",
-    "diagram",
+    "diagram", "keyvalue",
 ]
 ItemCategory = Literal["requirement", "architecture", "verification", "change", "document", "variability", "risk",
                        "planning", "other"]
@@ -31,6 +31,15 @@ StateCategory = Literal["draft", "review", "released", "obsolete", "open", "in_p
 
 KEY_RE = r"^[a-z][a-z0-9_]{0,48}$"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+# Project pages a template may leave out of the navigation, named by their path segment under /p/{key}/. The
+# dashboard, the items (every item page lives under them) and the settings (where the model is changed back) are
+# always offered. Hiding a page is presentation only: its API, its data and its permissions stay as they are.
+HIDEABLE_PAGES = frozenset({
+    "activity", "documents", "structure", "architecture", "traceability", "code", "evidence", "chains", "shelf",
+    "changes", "verification", "risks", "variants", "baselines", "connectors", "plans", "timeline", "boards",
+    "timesheet", "reports",
+})
 
 
 class _Strict(BaseModel):
@@ -266,7 +275,18 @@ class LinkTypeDef(_Strict):
     acyclic: bool = False
     suspect_on_target_change: bool = False
     editable_on_frozen_source: bool = False
+    # the lowest role that may confirm a suspect link of this type (clear the flag after reviewing the changed
+    # target); links that carry weight in an approval, such as evidence, ask for more than the default
+    confirm_min_role: Role = "contributor"
     attributes: list[FieldDef] = Field(default_factory=list)
+
+    @field_validator("confirm_min_role")
+    @classmethod
+    def _confirm_needs_a_writer(cls, role: Role) -> Role:
+        if role == "viewer":
+            raise ValueError("confirm_min_role: confirming a link is a change and needs at least the 'contributor' "
+                             "role (use contributor, reviewer or manager)")
+        return role
 
     def allows(self, source_type: str, target_type: str) -> bool:
         return ("*" in self.sources or source_type in self.sources) and (
@@ -291,6 +311,11 @@ class Semantics(_Strict):
     heading_type: str | None = "heading"
     test_case_types: list[str] = Field(default_factory=lambda: ["test_case"])
     test_run_type: str | None = "test_run"
+    # Test run templates and run-level parameters (docs/07): a template is an item of its own type, a run created from
+    # it is linked back (run -> template). Without the type and the link in the model, templates are off.
+    test_run_template_type: str | None = "test_run_template"
+    test_run_template_link: str = "created_from"
+    test_run_parameters_field: str = "parameters"   # keyvalue field of the run type
     stakeholder_types: list[str] = Field(default_factory=lambda: ["stakeholder_requirement"])
     element_types: list[str] = Field(default_factory=lambda: ["system_element"])
     test_steps_field: str = "test_steps"
@@ -306,6 +331,26 @@ class Semantics(_Strict):
     task_type: str | None = "task"         # scheduled work packages (timeline)
     estimate_field: str = "estimate"       # effort of planned items
     capacity_field: str = "capacity"       # effort available in a plan
+    # Function orientation (functional chains, evidence per configuration, the shelf of function building blocks).
+    # A view is offered only when its bindings exist in the model; see docs/21-function-orientation.md.
+    function_types: list[str] = Field(default_factory=lambda: ["function"])
+    realizes_link: str = "realizes"                    # element -> function
+    chain_type: str | None = "functional_chain"
+    chain_function_link: str = "delivers"              # chain -> function
+    chain_step_link: str = "involves"                  # chain -> function / element / interface
+    chain_step_attribute: str = "step"                 # integer link attribute: position in the chain
+    chain_kind_field: str | None = "chain_kind"        # enum field of the chain type, shown as its kind
+    chain_owner_field: str | None = "chain_owner"      # user field of the chain type, shown as its owner
+    compliance_types: list[str] = Field(default_factory=lambda: ["compliance_requirement"])
+    evidence_types: list[str] = Field(default_factory=lambda: ["compliance_evidence"])
+    evidence_link: str = "demonstrates"                # evidence -> requirement
+    evidence_basis_link: str = "based_on"              # evidence -> test case / test run
+    shelf_link: str = "offered_on"                     # function -> feature
+    shelf_offering_attribute: str = "offering"         # link attribute: how the function is offered
+    function_kind_field: str | None = "function_kind"  # enum field of the function types, shown as the kind
+    function_owner_field: str | None = "function_owner"  # user field of the function types
+    shelf_status_field: str | None = "shelf_status"    # enum field of the function types: maturity on the shelf
+    physical_tests_field: str = "physical_tests"       # integer field of test cases: physical tests per execution
 
 
 class ProjectTemplate(_Strict):
@@ -320,6 +365,19 @@ class ProjectTemplate(_Strict):
     semantics: Semantics = Field(default_factory=Semantics)
     # label translations per language, English label -> translated label (e.g. {"de": {"Draft": "Entwurf"}})
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # project pages left out of the navigation (HIDEABLE_PAGES); empty = every page is offered
+    hidden_pages: list[str] = Field(default_factory=list)
+
+    @field_validator("hidden_pages")
+    @classmethod
+    def _check_hidden_pages(cls, pages: list[str]) -> list[str]:
+        for p in pages:
+            if p not in HIDEABLE_PAGES:
+                raise ValueError(f"hidden_pages: '{p}' is not a page that can be hidden "
+                                 "(dashboard, items and settings are always offered)")
+        if len(pages) != len(set(pages)):
+            raise ValueError("hidden_pages: a page is named twice")
+        return pages
 
     @model_validator(mode="after")
     def _check(self) -> ProjectTemplate:

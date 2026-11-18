@@ -15,7 +15,7 @@ release of those products.
 | Requirements & live documents | Polarion | ● |
 | Traceability & impact analysis | Polarion | ● |
 | Workflow, review, e-signature, audit | Polarion / Teamcenter | ● |
-| Test management | Polarion | ● (no parametrised test runs yet) |
+| Test management | Polarion | ● (run-level parameters; no per-case parameters) |
 | Risk management (FMEA, HARA) | Polarion (FMEA/risk templates), medini analyze | ● FMEA, HARA with ISO 26262 ASIL, safety goals |
 | Release planning | Polarion Plans | ● releases, iterations, milestones, capacity, planning board |
 | Kanban boards | Polarion boards | ● configurable, drag & drop runs workflow transitions |
@@ -26,6 +26,8 @@ release of those products.
 | Item/revision model & maturity | Teamcenter | ● |
 | Product structure & BOM | Teamcenter | ● for the engineering BOM (MBOM/BOP —) |
 | Variants & configuration | Teamcenter / pure::variants-style | ● |
+| Function orientation (evidence reuse, functional chains, shelf) | Teamcenter / PLM add-ons for configured products | ● read-only views, bound through the model ([21](21-function-orientation.md)) |
+| Reusable solution library for tailored deployments | — | ◐ process templates, demo datasets and a derivation playbook ([22](22-solution-library.md)) |
 | Document & file management (vault) | Teamcenter | ● (CAD integrations —, 3D viewer ○) |
 | Collaboration & notifications | Polarion / Active Workspace | ● |
 | Reporting & dashboards | Polarion LiveReports / Teamcenter reporting | ● |
@@ -82,7 +84,15 @@ release of those products.
 | Step-by-step execution with actual results | Polarion execution view | ● | Result derived from the steps |
 | Defect from a failed step | Polarion "create defect" | ● | Quotes step, expected, actual; linked and referenced |
 | CI results (JUnit) | Polarion importers | ● | Import creates a run; a run can be exported again as JUnit XML (round-trips) |
-| Test run templates, parametrised iterations | Polarion | ○ | |
+| Test cases picked from the project or by query | Polarion / TestRail / Xray | ● | Selection by keys or by the item list's query; preview before adding; cases already in the run are skipped |
+| Test cases selected from a specification | Polarion "document" mode, Jama test plans | ● | In document order, nested sections included; applies the run's variant |
+| Test run frozen on a baseline of the specification | Polarion "revision", Jama baselines | ● | Every record is pinned to the baseline's version; later edits of the live case do not change the run |
+| Run properties (kind, build, environment, variant) | Polarion run properties | ● | `run_kind` and `parameters` are template fields (YAML) |
+| Test run templates | Polarion run templates, TestRail milestones | ● | A template item with fields and a selection rule; runs link back (`created_from`) |
+| Parametrised runs | Polarion test parameters, Xray environments | ◐ | Run-level parameters (`keyvalue`); per-case parameters and a combination matrix are not built |
+| Run overview metrics | TestRail run summary, Jama cycle progress | ● | `GET …/summary`: progress, results, pass rate, defects, outdated, time, testers, requirement coverage |
+| Run reports | Polarion test run report | ◐ | Excel, CSV, JSON (formula-injection safe); a PDF report is not built |
+| Polarion "automatic" selection (re-sync) | Polarion | ○ | Selection is a snapshot; an explicit "add missing" is a later step |
 
 ## 13.6 Risk management
 
@@ -134,6 +144,17 @@ release of those products.
 | Substitutes/alternates, serial/lot effectivity | Teamcenter | ○ | |
 | Classification library | Teamcenter Classification | ◐ | Item types and fields; no hierarchical class library |
 | Manufacturing BOM, bill of process | Teamcenter Manufacturing | — | Outside an engineering backbone for SMEs |
+
+### Function orientation
+
+| Capability | Reference expectation | Ariadne | Notes |
+|---|---|---|---|
+| Evidence reuse per configuration | Configured-product compliance matrices | ● | Per compliance requirement: available, to be rechecked, in progress, missing; physical tests reused or open; nearest configurations; ad-hoc selection for offers |
+| Functional chains | Functional architecture views | ● | Requirements, functions, ordered steps, tests and evidence per chain, with status and gaps; per configuration |
+| Shelf of function building blocks | Platform / offer matrices | ● | Function against platform or offer level, how it is offered and how well its evidence is in place |
+| Who may confirm evidence links | Role rules per link | ● | `confirm_min_role` per link type |
+| Trimmed menu per customer | Role-specific menus | ◐ | `hidden_pages` of the information model; presentation only, not access control |
+| Assistant tools for both views | — | ● | `evidence_coverage`, `functional_chain`, offered only where the model binds them |
 
 ## 13.10 Document and file management
 

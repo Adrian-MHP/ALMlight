@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Drawer, Group, SegmentedControl, Stack, Table, Text, Textarea, TextInput } from "@mantine/core";
-import { IconBug, IconCheck, IconLock } from "@tabler/icons-react";
+import { IconBug, IconCheck, IconInfoCircle, IconLock, IconPin } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
 import { useProjectMutation } from "@/api/hooks";
@@ -21,20 +21,23 @@ export function ExecuteRecord({ rec, runKey, opened, onClose, editable, locked }
   const { key } = useProjectCtx();
   const [steps, setSteps] = useState(rec.step_results.length ? rec.step_results : rec.steps.map(() => ({ result: "not_run", actual: "", comment: "" })));
   const [comment, setComment] = useState(rec.comment ?? "");
+  const [touched, setTouched] = useState(false);  // did the user change a step? only then the step results are sent
   useEffect(() => {
     setSteps(rec.step_results.length ? rec.step_results : rec.steps.map(() => ({ result: "not_run", actual: "", comment: "" })));
     setComment(rec.comment ?? "");
+    setTouched(false);
   }, [rec]);
-  const store = () => api.patch<TestRecord[]>(`/projects/${key}/test-runs/${runKey}/records/${rec.id}`, {
-    step_results: steps, comment: comment || null,
-  });
+  // Without a touched step only the comment is sent, so a result set in the table is never downgraded by opening the drawer;
+  // with touched steps the result derived from them applies.
+  const store = () => api.patch<TestRecord[]>(`/projects/${key}/test-runs/${runKey}/records/${rec.id}`,
+    touched ? { step_results: steps, comment: comment || null } : { comment: comment || null });
   const save = useProjectMutation(key, store, { success: (r) => tx("Saved — {v}", { v: r.find((x) => x.id === rec.id)?.result ?? "" }) });
   // the defect quotes the step's expected and actual outcome, so the entered results are stored first
   const defect = useProjectMutation(key, async (step: number) => {
     await store();
     return api.post<{ defect: string }>(`/projects/${key}/test-runs/${runKey}/records/${rec.id}/defect`, { step });
   }, { success: (r) => tx("Defect {defect} created", { defect: r.defect }) });
-  const set = (i: number, patch: Partial<(typeof steps)[number]>) => setSteps(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const set = (i: number, patch: Partial<(typeof steps)[number]>) => { setTouched(true); setSteps(steps.map((s, j) => (j === i ? { ...s, ...patch } : s))); };
   return (
     <Drawer opened={opened} onClose={onClose} position="right" size="xl"
       title={<Group gap="xs"><Text fw={600}>{tx("Execute {test_case}", { test_case: rec.test_case })}</Text><Text c="dimmed">{rec.title}</Text></Group>}>
@@ -43,6 +46,26 @@ export function ExecuteRecord({ rec, runKey, opened, onClose, editable, locked }
           <Badge color={COLORS[rec.result]} variant="light">{tx("Current result: {result}", { result: rec.result })}</Badge>
           {rec.defect && <Badge color="red" variant="outline" component={Link} to={`/p/${key}/items/${rec.defect}`} className="clickable">{tx("Defect {defect}", { defect: rec.defect })}</Badge>}
         </Group>
+        <Group gap="xs" data-testid="execute-version">
+          <Text size="sm" className="mono">{tx("Version {v}", { v: rec.tested_version_label ?? rec.tested_version })}</Text>
+          {rec.pinned && (
+            <Badge color="violet" variant="light" leftSection={<IconPin size={11} />} data-testid="execute-pinned">
+              {rec.baseline ? tx("Pinned by baseline {name}", { name: rec.baseline.name }) + (rec.document ? ` (${rec.document.key})` : "") : tx("Frozen version")}
+            </Badge>
+          )}
+        </Group>
+        {rec.outdated && (
+          <Alert color="orange" icon={<IconInfoCircle size={16} />} py={6} data-testid="execute-outdated">
+            <Group gap="xs" justify="space-between" wrap="nowrap">
+              <Text size="sm">{tx("Test case is now {v} — this record executes {w}", { v: rec.current_version, w: rec.tested_version_label ?? rec.tested_version })}</Text>
+              <Group gap="xs" wrap="nowrap">
+                <Button size="compact-xs" variant="light" component={Link} to={`/p/${key}/items/${rec.test_case}?version=${rec.tested_version_no}`}>{tx("Show this version")}</Button>
+                <Button size="compact-xs" variant="subtle" component={Link} to={`/p/${key}/items/${rec.test_case}?tab=history&from=${rec.tested_version_no}`}>{tx("Compare")}</Button>
+              </Group>
+            </Group>
+          </Alert>
+        )}
+        {rec.follows_current && !rec.pinned && <Text size="xs" c="dimmed">{tx("Follows the current version until the first result")}</Text>}
         {!editable && locked && <Alert color="gray" icon={<IconLock size={16} />} py={6} data-testid="execute-locked">{locked}</Alert>}
         {!rec.steps.length && <Alert color="yellow">{tx("This test case has no structured steps — set the overall result in the run table.")}</Alert>}
         {rec.steps.length > 0 && (

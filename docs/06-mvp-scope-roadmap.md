@@ -117,7 +117,7 @@ configuration
 - Visual template editor, template versioning; personal calendars (holidays, absences) for scheduling and levelling
 - Live sessions across several app processes (shared bus), comments anchored to text ranges
 - Effectivity on change orders (date / serial number), BOM substitutes and alternates
-- Parametrised test runs and test run templates; skills/roles for resource planning
+- ~~Test run templates and run-level parameters~~ (done — [ADR-0037](adr/0037-test-run-selection-pinning-and-templates.md)); per-case test parameters and parameter matrices; skills/roles for resource planning
 - Group → project role mapping for SSO; Jira and OSLC connectors; write-back to SysML v2 servers
 - Scheduled report e-mails; S3-compatible / Azure Blob file storage; PDF export in customer templates
 

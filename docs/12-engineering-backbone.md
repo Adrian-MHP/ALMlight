@@ -84,6 +84,25 @@ Field definitions in the information model can now be calculated:
   record). Requirements verified by the test case show *failed* in their verification status.
 - Completed runs are read-only: the drawer explains why and shows the recorded results.
 
+### Selecting test cases, versions and templates
+
+- **Selection** ([ADR-0037](adr/0037-test-run-selection-pinning-and-templates.md)): test cases come into a run by key
+  (the project's test cases), from a **specification** (live, in document order with nested sections, optionally
+  filtered by the run's variant) or by a **query**. A preview shows what would be added; cases already in the run are
+  skipped. Every record remembers where it came from.
+- **Frozen on a baseline:** choosing a baseline of the specification pins each record to the version the baseline holds.
+  Later edits of the live test case do not change the run; the record is marked *outdated* (informational) when the
+  head has moved on. Records without a baseline run on the current version until their first result and then keep it.
+- **Remove** records that carry no result; results, step results and defects are evidence and are kept.
+- **Metrics** (`GET …/summary`): progress, results, pass rate (skipped carries no verdict), defects, outdated records,
+  execution time, results per tester, the sources of the selection, and the requirements the run covers — in this run
+  and overall now.
+- **Templates and parameters:** a *test run template* carries the run's properties, its parameters (`keyvalue`) and a
+  selection rule (a specification, optionally a baseline, or a query). *Create from template* copies them, applies the
+  rule once and links the run to the template, so the runs of a template form a group.
+- **Verification status** counts the latest result **on the test case's current version**; a later result on an older
+  version only counts when there is none on the current one, and then reads as *retest*.
+
 ## 12.5 Risk management (FMEA)
 
 ![Risk matrix and register](images/risks.png)

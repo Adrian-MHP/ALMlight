@@ -24,6 +24,7 @@ from almlight.core.errors import DomainError, ValidationFailed
 from almlight.core.richtext import text_key, to_markdown, to_text
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
+from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
@@ -48,11 +49,14 @@ def _rows_for_export(db: Session, project: Project, types: list[str] | None,
                                   Item.type_key.in_([t.key for t in selected])).order_by(Item.type_key, Item.seq)
         items = db.execute(stmt).scalars().all()
     field_keys: list[str] = []
+    kv_keys: set[str] = set()
     for t in selected:
         for f in t.fields:
             # a diagram canvas is no cell value (and openpyxl cannot write a dict at all)
             if f.key not in field_keys and f.type != "diagram":
                 field_keys.append(f.key)
+            if f.type == "keyvalue":
+                kv_keys.add(f.key)
     structural = model.structural_link_types()
     link_keys = [lt.key for lt in model.link_types if not lt.structural]
     ids = [i.id for i in items]
@@ -79,7 +83,9 @@ def _rows_for_export(db: Session, project: Project, types: list[str] | None,
                to_markdown(it.description), it.applicability or "", parents.get(it.id, "")]
         for fk in field_keys:
             v = it.fields.get(fk)
-            if isinstance(v, list):  # tags, multi-select, and test steps as "action → expected"
+            if fk in kv_keys and isinstance(v, list):  # parameters as "key=value; key=value"
+                v = keyvalue_text(v)
+            elif isinstance(v, list):  # tags, multi-select, and test steps as "action → expected"
                 v = ", ".join(" → ".join(str(x) for x in e.values()) if isinstance(e, dict) else str(e) for e in v)
             elif isinstance(v, dict):
                 v = ""

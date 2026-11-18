@@ -4,17 +4,25 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from almlight.core.db import Base, created_at_col, uuid_pk
 
 RESULTS = ("not_run", "passed", "failed", "blocked", "skipped")
+# where a record came from; ``baseline`` always means pinned to that baseline's version
+SOURCES = ("manual", "query", "document", "baseline", "import")
 
 
 class TestRecord(Base):
-    """Result of one test case in one test run, pinned to the test case version that was executed."""
+    """Result of one test case in one test run.
+
+    The record fixes the test case version it executes (``test_case_version_no``) as soon as it is ``pinned`` (selected
+    from a baseline, or frozen on request) or has a result; before that it follows the head. ``source``,
+    ``source_item_id`` and ``baseline_id`` say how the case got into the run, ``position`` keeps the order of the
+    specification it was taken from (NULL = order by item sequence).
+    """
 
     __tablename__ = "test_records"
     __table_args__ = (UniqueConstraint("run_id", "test_case_id", name="uq_test_records_run_case"),)
@@ -35,4 +43,13 @@ class TestRecord(Base):
     executed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     step_results: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    position: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
+    source_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("items.id", ondelete="SET NULL"), index=True
+    )
+    baseline_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("baselines.id", ondelete="SET NULL"), index=True
+    )
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     created_at: Mapped[datetime] = created_at_col()

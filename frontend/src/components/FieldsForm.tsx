@@ -1,8 +1,10 @@
-import { Badge, Checkbox, MultiSelect, NumberInput, Select, SimpleGrid, TagsInput, Text, Textarea, TextInput } from "@mantine/core";
-import type { FieldDef, TestStep } from "@/api/types";
+import { useState } from "react";
+import { ActionIcon, Badge, Button, Checkbox, Group, Input, MultiSelect, NumberInput, Select, SimpleGrid, Stack, TagsInput, Text, Textarea, TextInput } from "@mantine/core";
+import { IconPlus, IconX } from "@tabler/icons-react";
+import type { FieldDef, KeyValue, TestStep } from "@/api/types";
 import { StepsEditor } from "./TestSteps";
 import { useDirectory } from "@/api/hooks";
-import { fmtValue } from "@/lib/format";
+import { fmtKeyValue, fmtValue } from "@/lib/format";
 import { withComputed } from "@/lib/formula";
 import { tx } from "@/lib/i18n";
 
@@ -15,10 +17,10 @@ export function FieldsForm({ defs, values, onChange }: {
   const users = useDirectory().data ?? [];
   if (!defs.length) return null;
   const shown = withComputed(defs, values);
-  const wide = defs.filter((f) => f.type === "text");
+  const wide = defs.filter((f) => f.type === "text" || f.type === "keyvalue");
   const steps = defs.filter((f) => f.type === "steps");
   // a diagram canvas has its own editor; it is not a value anybody types into this form
-  const narrow = defs.filter((f) => f.type !== "text" && f.type !== "steps" && f.type !== "diagram");
+  const narrow = defs.filter((f) => f.type !== "text" && f.type !== "keyvalue" && f.type !== "steps" && f.type !== "diagram");
   return (
     <>
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
@@ -62,12 +64,47 @@ function FieldInput({ def, value, onChange, users }: {
         value={(value as string[]) ?? []} onChange={(v) => onChange(v)} />;
     case "tags":
       return <TagsInput {...common} value={(value as string[]) ?? []} onChange={(v) => onChange(v)} />;
+    case "keyvalue":
+      return <KeyValueEditor label={def.label} help={def.help ?? undefined} testId={`field-${def.key}`} value={value} onChange={onChange} />;
     case "user":
       return <Select {...common} clearable searchable data={users.map((u) => ({ value: u.id, label: u.display_name }))}
         value={(value as string) ?? null} onChange={(v) => onChange(v)} />;
     default:
       return <TextInput {...common} value={(value as string) ?? ""} onChange={(e) => onChange(e.currentTarget.value)} />;
   }
+}
+
+/** Editor of a `keyvalue` field: an ordered list of key / value pairs (e.g. test run parameters). Rows without a key are not sent. */
+export function KeyValueEditor({ label, help, value, onChange, testId }: {
+  label?: string; help?: string; value: unknown; onChange: (v: KeyValue[]) => void; testId?: string;
+}) {
+  const [rows, setRows] = useState<KeyValue[]>(() => asPairs(value));
+  const commit = (next: KeyValue[]) => { setRows(next); onChange(next.filter((r) => r.key.trim() !== "")); };
+  const set = (i: number, patch: Partial<KeyValue>) => commit(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <Input.Wrapper label={label} description={help} data-testid={testId}>
+      <Stack gap={6} mt={4}>
+        {rows.map((r, i) => (
+          <Group key={i} gap={6} wrap="nowrap">
+            <TextInput size="xs" style={{ flex: 1 }} placeholder={tx("Key")} value={r.key} onChange={(e) => set(i, { key: e.currentTarget.value })}
+              data-testid={`kv-key-${i}`} aria-label={tx("Key")} />
+            <TextInput size="xs" style={{ flex: 2 }} placeholder={tx("Value")} value={r.value} onChange={(e) => set(i, { value: e.currentTarget.value })}
+              data-testid={`kv-value-${i}`} aria-label={tx("Value")} />
+            <ActionIcon variant="subtle" color="gray" onClick={() => commit(rows.filter((_, j) => j !== i))} aria-label={tx("Remove")}><IconX size={14} /></ActionIcon>
+          </Group>
+        ))}
+        <Group><Button size="compact-xs" variant="subtle" leftSection={<IconPlus size={12} />} onClick={() => commit([...rows, { key: "", value: "" }])}
+          data-testid="kv-add">{tx("Add pair")}</Button></Group>
+      </Stack>
+    </Input.Wrapper>
+  );
+}
+
+/** A keyvalue value as a list of pairs; an object {"OS": "Linux"} is accepted as well. */
+export function asPairs(value: unknown): KeyValue[] {
+  if (Array.isArray(value)) return value.filter((x) => x && typeof x === "object").map((x) => ({ key: String((x as KeyValue).key ?? ""), value: String((x as KeyValue).value ?? "") }));
+  if (value && typeof value === "object") return Object.entries(value).map(([key, v]) => ({ key, value: String(v ?? "") }));
+  return [];
 }
 
 /** Read-only display of field values. */
@@ -87,6 +124,12 @@ export function FieldsView({ defs, values }: { defs: FieldDef[]; values: Record<
           <div key={f.key}>
             <Text size="xs" c="dimmed">{f.label}</Text>
             {option?.color ? <Badge color={option.color} variant="light" data-testid={`value-${f.key}`}>{option.label}</Badge>
+              : f.type === "keyvalue" ? (
+                <Group gap={4} data-testid={`value-${f.key}`}>
+                  {asPairs(v).map((p) => <Badge key={p.key} variant="outline" color="gray" style={{ textTransform: "none" }}>{fmtKeyValue(p)}</Badge>)}
+                  {asPairs(v).length === 0 && <Text size="sm">–</Text>}
+                </Group>
+              )
               : <Text size="sm" data-testid={`value-${f.key}`} fw={f.formula ? 600 : undefined}>{fmtValue(v)}</Text>}
           </div>
         );

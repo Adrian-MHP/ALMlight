@@ -16,7 +16,7 @@ from almlight.core.db import get_db, session_factory
 from almlight.core.deps import current_user
 from almlight.core.schemas import Ok
 from almlight.modules.assistant import llm, service
-from almlight.modules.assistant.tools import TOOLS
+from almlight.modules.assistant.tools import Context, offered
 from almlight.modules.identity.models import User
 from almlight.modules.projects.access import get_project, has_role
 
@@ -44,7 +44,7 @@ def overview(project_key: str, user: User = Depends(current_user), db: Session =
             "models": [{"id": m.id, "label": m.label, "provider": m.provider, "local": m.local, "note": m.note}
                        for m in llm.models()],
             "can_change": may_write,
-            "tools": [{"name": t.name, "writes": t.writes} for t in TOOLS if may_write or not t.writes],
+            "tools": [{"name": t.name, "writes": t.writes} for t in offered(Context(db, project, user))],
             "threads": service.threads(db, project, user)}
 
 

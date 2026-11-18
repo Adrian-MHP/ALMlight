@@ -36,6 +36,8 @@ import { CommentsTab } from "./item/CommentsTab";
 import { DevelopmentTab } from "./item/DevelopmentTab";
 import { VerificationTab } from "./item/VerificationTab";
 import { RecordsTab } from "./item/RecordsTab";
+import { RunOverview } from "./item/RunOverview";
+import { TemplateRuleTab } from "./RunTemplates";
 import { TimeTab } from "./item/TimeTab";
 import { StructureTree } from "./StructurePage";
 import { tm, tx } from "@/lib/i18n";
@@ -60,6 +62,7 @@ export function ItemPage() {
   const sem = model.config.semantics;
   const verifiable = model.link(sem.verifies_link)?.targets.some((t) => t === "*" || t === item.type_key) ?? false;
   const isRun = sem.test_run_type === item.type_key;
+  const isTemplate = !!sem.test_run_template_type && sem.test_run_template_type === item.type_key;
   const timed = item.type_key === sem.task_type || !!typeDef?.fields.some((f) => f.key === sem.estimate_field);
   const hasStructure = model.config.link_types.some((lt) => lt.structural && lt.sources.includes(item.type_key));
   const canBeUsed = model.structureTargets.includes(item.type_key);
@@ -117,6 +120,7 @@ export function ItemPage() {
           {canBeUsed && <Tabs.Tab value="where-used" data-testid="tab-where-used">{tx("Where used")}</Tabs.Tab>}
           {verifiable && <Tabs.Tab value="verification" data-testid="tab-verification">{tx("Verification")}</Tabs.Tab>}
           {isRun && <Tabs.Tab value="records" data-testid="tab-records">{tx("Test records")}</Tabs.Tab>}
+          {isTemplate && <Tabs.Tab value="rule" data-testid="tab-rule">{tx("Selection rule")}</Tabs.Tab>}
           {timed && <Tabs.Tab value="time" data-testid="tab-time">{tx("Time")}</Tabs.Tab>}
           <Tabs.Tab value="history" data-testid="tab-history">{tx("History")}</Tabs.Tab>
           <Tabs.Tab value="approvals">{tx("Approvals")}</Tabs.Tab>
@@ -133,6 +137,7 @@ export function ItemPage() {
         {canBeUsed && <Tabs.Panel value="where-used"><WhereUsedTab item={item} /></Tabs.Panel>}
         {verifiable && <Tabs.Panel value="verification"><VerificationTab item={item} /></Tabs.Panel>}
         {isRun && <Tabs.Panel value="records"><RecordsTab item={item} /></Tabs.Panel>}
+        {isTemplate && <Tabs.Panel value="rule"><TemplateRuleTab item={item} /></Tabs.Panel>}
         {timed && <Tabs.Panel value="time"><TimeTab item={item} /></Tabs.Panel>}
         <Tabs.Panel value="history"><HistoryTab item={item} /></Tabs.Panel>
         <Tabs.Panel value="approvals"><ApprovalsTab itemKey={item.key} /></Tabs.Panel>
@@ -180,7 +185,10 @@ function Overview({ item, version, editing, setEditing }: {
   const editors = live.presence(key).filter((u) => u.editing === item.key);
   if (version) item = { ...item, title: version.title, description: version.description, fields: version.fields, applicability: version.applicability };
   const texts = defs.filter((f) => f.type === "text" && item.fields[f.key]);
+  const isRun = model.config.semantics.test_run_type === item.type_key && !version;
   return (
+    <>
+    {isRun && <RunOverview item={item} />}
     <Grid>
       <Grid.Col span={{ base: 12, lg: 8 }}>
         <Card withBorder mb="md" className="text-card">
@@ -237,6 +245,7 @@ function Overview({ item, version, editing, setEditing }: {
         </Card>
       </Grid.Col>
     </Grid>
+    </>
   );
 }
 

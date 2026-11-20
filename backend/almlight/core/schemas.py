@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from almlight.core.errors import ValidationFailed
 from almlight.modules.identity.models import User
 
 T = TypeVar("T")
@@ -69,4 +70,10 @@ def form_flag(value: str | None, default: bool) -> bool:
     HTML checkbox) even when the declared default is true; read it as text so that the default holds."""
     if value is None or value.strip() == "":
         return default
-    return value.strip().lower() in ("true", "1", "yes", "on")
+    word = value.strip().lower()
+    if word in ("true", "1", "yes", "on"):
+        return True
+    if word in ("false", "0", "no", "off"):
+        return False
+    # a typo ("ture") must not silently mean "no": for a dry run that would apply the import
+    raise ValidationFailed(f"'{value.strip()[:40]}' is not a yes/no value")

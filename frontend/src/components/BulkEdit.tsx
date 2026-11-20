@@ -7,6 +7,7 @@ import { pk, useDirectory, useItems } from "@/api/hooks";
 import type { BulkResult, FieldDef, QNode } from "@/api/types";
 import { FieldsForm } from "@/components/FieldsForm";
 import { ItemPicker } from "@/components/ItemPicker";
+import { isComputed } from "@/lib/formula";
 import type { Model } from "@/lib/model";
 import { tx } from "@/lib/i18n";
 
@@ -50,7 +51,7 @@ export function BulkModal({ projectKey, model, action, selection, onClose, onDon
 
   const fieldOptions = useMemo(() => {
     const map = new Map<string, FieldDef>();
-    for (const t of types) for (const f of model.type(t)?.fields ?? []) if (!f.formula && !f.classify && f.type !== "steps" && !map.has(f.key)) map.set(f.key, f);
+    for (const t of types) for (const f of model.type(t)?.fields ?? []) if (!isComputed(f) && f.type !== "steps" && !map.has(f.key)) map.set(f.key, f);
     return [{ value: "__owner", label: tx("Owner") }, ...[...map.values()].map((f) => ({ value: f.key, label: f.label }))];
   }, [model, types]);
   const fieldDef = fieldKey && fieldKey !== "__owner"

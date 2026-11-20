@@ -91,6 +91,11 @@ export function RunExportMenu({ projectKey, runKey, size = "xs", compact = false
         <Menu.Item onClick={() => get("export.json?steps=false", "results.json")} data-testid="export-json-nosteps">{tx("JSON without step results")}</Menu.Item>
         <Menu.Divider />
         <Menu.Item onClick={() => get("export-junit", "junit.xml")} data-testid="export-junit">{tx("JUnit XML")}</Menu.Item>
+        <Menu.Divider />
+        <Menu.Label>{tx("PDF test report")}</Menu.Label>
+        <Menu.Item onClick={() => get("export.pdf?steps=failed", "report.pdf")} data-testid="export-pdf">{tx("PDF report, steps of failed tests")}</Menu.Item>
+        <Menu.Item onClick={() => get("export.pdf?steps=all", "report.pdf")} data-testid="export-pdf-all">{tx("PDF report, all steps")}</Menu.Item>
+        <Menu.Item onClick={() => get("export.pdf?steps=none", "report.pdf")} data-testid="export-pdf-none">{tx("PDF report without steps")}</Menu.Item>
       </Menu.Dropdown>
     </Menu>
   );

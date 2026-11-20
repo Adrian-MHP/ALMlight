@@ -766,7 +766,7 @@ def test_export_xlsx_sheets_and_formula_safety(team, project):
     assert res.headers["content-disposition"] == f'attachment; filename="{run["key"]}-results.xlsx"'
     assert res.headers["content-type"].startswith("application/vnd.openxmlformats")
     wb = load_workbook(io.BytesIO(res.content))
-    assert wb.sheetnames == ["Summary", "Records", "Steps", "Requirements", "Defects"]
+    assert wb.sheetnames == ["Summary", "Records", "Steps", "Requirements", "Defects", "_ariadne"]
     records = list(wb["Records"].iter_rows(values_only=True))
     assert list(records[0]) == ["#", "test_case", "title", "type", "test_level", "source", "specification", "baseline",
                                 "pinned", "tested_version", "current_version", "outdated", "result", "comment",
@@ -787,7 +787,7 @@ def test_export_xlsx_sheets_and_formula_safety(team, project):
     assert len(list(wb["Defects"].iter_rows())) == 2
     # without steps there is no Steps sheet
     wb2 = load_workbook(io.BytesIO(c.get(f"{p}/test-runs/{run['key']}/export.xlsx?steps=false").content))
-    assert wb2.sheetnames == ["Summary", "Records", "Requirements", "Defects"]
+    assert wb2.sheetnames == ["Summary", "Records", "Requirements", "Defects", "_ariadne"]
 
 
 def test_export_neutralises_every_formula_prefix_and_control_characters(team, project):

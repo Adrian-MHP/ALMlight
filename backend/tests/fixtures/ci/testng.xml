@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testng-results skipped="1" failed="1" total="4" passed="2">
+  <suite name="Sensor" duration-ms="500">
+    <test name="Range" duration-ms="400">
+      <class name="sensor.range">
+        <test-method status="PASS" signature="setUp()" name="setUp" is-config="true" duration-ms="3"/>
+        <test-method status="PASS" signature="fullScale()" name="full_scale" duration-ms="120"/>
+      </class>
+      <class name="sensor.output">
+        <test-method status="FAIL" signature="test_TC-2_current_loop()" name="test_TC-2_current_loop" duration-ms="300">
+          <exception class="java.lang.AssertionError">
+            <message><![CDATA[expected 20.0 mA, got 19.2 mA]]></message>
+            <full-stacktrace><![CDATA[java.lang.AssertionError: expected 20.0 mA, got 19.2 mA]]></full-stacktrace>
+          </exception>
+        </test-method>
+        <test-method status="SKIP" signature="test_TC-3_offset()" name="test_TC-3_offset" duration-ms="0">
+          <exception class="org.testng.SkipException"/>
+        </test-method>
+        <test-method status="PASS" signature="test_unmapped()" name="test_unmapped" duration-ms="1"/>
+        <test-method status="PASS" signature="tearDown()" name="tearDown" is-config="true" duration-ms="2"/>
+      </class>
+    </test>
+  </suite>
+</testng-results>

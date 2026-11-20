@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from almlight import PRODUCT, __version__
+from almlight.core.bodylimit import BodyLimitMiddleware
 from almlight.core.config import get_settings
 from almlight.core.db import session_factory
 from almlight.core.errors import install_error_handlers
@@ -43,6 +44,7 @@ from almlight.modules.notifications.router import router as notifications_router
 from almlight.modules.planning.router import router as planning_router
 from almlight.modules.projects.router import router as projects_router
 from almlight.modules.queries.router import router as queries_router
+from almlight.modules.ratings.router import router as ratings_router
 from almlight.modules.reports.router import router as reports_router
 from almlight.modules.risks.router import router as risks_router
 from almlight.modules.variants.router import router as variants_router
@@ -92,6 +94,9 @@ async def lifespan(app: FastAPI):
             from almlight.seed.climate import seed_climate
 
             seed_climate(db)  # a second, fictional project for the function-oriented template (key NIM)
+            from almlight.seed.safety import seed_safety
+
+            seed_safety(db)  # a third one for the safety and security template (key HLG)
     recovered = recover_drafts()
     if recovered:
         log.warning("Saved %d live editing session(s) interrupted by the last shutdown", recovered)
@@ -123,6 +128,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
+    # the ceiling above every upload limit (the project archive takes up to 200 MB) + 1 MB for the form around a file
+    app.add_middleware(BodyLimitMiddleware, max_bytes=(max(settings.max_upload_mb, 200) + 1) * 1024 * 1024)
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                            allow_methods=["*"], allow_headers=["*"])
@@ -144,7 +151,7 @@ def create_app() -> FastAPI:
               reports_router, documents_router, collections_router, images_router, collab.router, live_router,
               risks_router, bom_router, planning_router, notifications_router, queries_router, files_router,
               doctemplates_router, boards_router, worklog_router, vcs_router,
-              connectors_router, assistant_router, diagrams_router, functional_router):
+              connectors_router, assistant_router, diagrams_router, functional_router, ratings_router):
         app.include_router(r, prefix=API_PREFIX)
     collab.install()
 

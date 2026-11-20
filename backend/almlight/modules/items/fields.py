@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from datetime import date
@@ -108,9 +109,12 @@ def _coerce(db: Session, f: FieldDef, value: Any) -> Any:
         if isinstance(value, bool):
             raise ValueError("must be a number")
         try:
-            return _bounded(f, float(value))
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             raise ValueError("must be a number") from None
+        if not math.isfinite(number):  # "nan", "inf": no number, and JSON / JSONB cannot hold them
+            raise ValueError("must be a number")
+        return _bounded(f, number)
     if t == "diagram":
         return _diagram(value)
     if t == "keyvalue":
@@ -178,12 +182,40 @@ def _bounded(f: FieldDef, value: float) -> float:
     return value
 
 
+def _scores(defs: list[FieldDef]) -> dict[str, dict[str, float]]:
+    """Per enum field whose options all carry a score: option key -> score (what a formula computes with)."""
+    return {f.key: {o.key: o.value for o in f.options if o.value is not None}
+            for f in defs if f.type == "enum" and f.options and all(o.value is not None for o in f.options)}
+
+
+def _numeric_view(scores: dict[str, dict[str, float]], values: dict[str, Any]) -> dict[str, Any]:
+    """The values with every scored enum replaced by its option's score; others pass through."""
+    if not scores:
+        return values
+    view = dict(values)
+    for key, table in scores.items():
+        if key in view:
+            if view[key] in table:
+                view[key] = table[view[key]]
+            else:
+                view.pop(key)  # an option that no longer exists is not rated
+    return view
+
+
 def apply_computed(defs: list[FieldDef], values: dict[str, Any]) -> dict[str, Any]:
-    """Recompute formula and classification fields (in definition order) from the other values."""
+    """Recompute formula, classification and matrix fields (in definition order) from the other values."""
     out = dict(values)
+    scores = _scores(defs)
     for f in defs:
-        if f.formula:
-            v = eval_formula(f.formula, out)
+        if f.matrix:
+            row, col = out.get(f.matrix.rows), out.get(f.matrix.cols)
+            result = f.matrix.table.get(row, {}).get(col) if isinstance(row, str) and isinstance(col, str) else None
+            if result is None or result not in f.option_keys():
+                out.pop(f.key, None)
+            else:
+                out[f.key] = result
+        elif f.formula:
+            v = eval_formula(f.formula, _numeric_view(scores, out))
             if v is None:
                 out.pop(f.key, None)
             else:

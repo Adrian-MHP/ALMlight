@@ -9,8 +9,6 @@ project) instead.
 from __future__ import annotations
 
 import io
-import logging
-import secrets
 import struct
 import zlib
 
@@ -21,19 +19,16 @@ from almlight.core.config import get_settings
 from almlight.modules.baselines import service as baselines
 from almlight.modules.diagrams import service as diagrams
 from almlight.modules.identity.models import User
-from almlight.modules.identity.service import create_user
 from almlight.modules.integrations import service as integrations
 from almlight.modules.items import service as items
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links
 from almlight.modules.projects import service as projects
-from almlight.modules.projects.models import Project
 from almlight.modules.verification import service as verification
 from almlight.modules.workflow import engine
+from almlight.seed._common import close_demo_sign_in, first_admin, load_project, log_loaded
 
-log = logging.getLogger("almlight.seed")
 DEMO_KEY = "DEMO"
-DEMO_PASSWORD = "demo1234"
 
 
 def _drawing_png(w: int = 160, h: int = 100) -> bytes:
@@ -60,9 +55,11 @@ def _step_model(name: str, rev: int, note: str) -> bytes:
             "END-ISO-10303-21;\n").encode()
 
 
-def _user(db: Session, username: str, name: str, password: str) -> User:
-    user = db.execute(select(User).where(User.username == username)).scalar_one_or_none()
-    return user or create_user(db, None, username=username, display_name=name, password=password)
+DEMO_USERS = (  # username, display name, role
+    ("alex", "Alex Engineer", "contributor"),
+    ("rita", "Rita Reviewer", "reviewer"),
+    ("max", "Max Manager", "manager"),
+)
 
 
 def _backdate(db: Session, item: Item, *, created: int, events: dict[str, int]) -> None:
@@ -80,23 +77,20 @@ def _backdate(db: Session, item: Item, *, created: int, events: dict[str, int]) 
 
 
 def seed_demo(db: Session) -> None:
-    if db.execute(select(Project.id).where(Project.key == DEMO_KEY)).scalar():
-        return
     settings = get_settings()
-    # the password is also used for the electronic signatures of the approvals below
-    password = DEMO_PASSWORD if settings.demo_sign_in else secrets.token_urlsafe(24)
-    admin = db.execute(select(User).where(User.is_admin.is_(True)).order_by(User.created_at)).scalars().first()
-    alex = _user(db, "alex", "Alex Engineer", password)
-    rita = _user(db, "rita", "Rita Reviewer", password)
-    max_ = _user(db, "max", "Max Manager", password)
-    project = projects.create_project(db, admin, key=DEMO_KEY, name="Smart Sensor Platform (demo)",
-                                      template_key="systems_engineering",
-                                      description="Demo product family: modular pressure transmitters with "
-                                                  "variants, verification and closed-loop change.")
-    for user, role in ((alex, "contributor"), (rita, "reviewer"), (max_, "manager")):
-        projects.set_member(db, admin, project, user, role)
-    if settings.demo_open_role:  # everyone who signs in can open the project
-        projects.update_project(db, admin, project, open_role=settings.demo_open_role)
+    if not settings.demo_sign_in:  # an installation seeded with sign-in on must not keep the known password
+        close_demo_sign_in(db, DEMO_KEY, [n for n, _, _ in DEMO_USERS])  # before the early return below
+    # the password is also used for the electronic signatures of the approvals below; this generic dataset reuses
+    # an existing account of the same name (``adopt``), the others refuse to
+    loaded = load_project(db, settings, label="Demo project", key=DEMO_KEY, name="Smart Sensor Platform (demo)",
+                          template_key="systems_engineering", users=DEMO_USERS, adopt=True,
+                          description="Demo product family: modular pressure transmitters with "
+                                      "variants, verification and closed-loop change.")
+    if loaded is None:
+        return
+    project, accounts, password = loaded
+    alex, rita, max_ = accounts["alex"], accounts["rita"], accounts["max"]
+    admin = first_admin(db)
 
     def new(type_key: str, title: str, *, parent: Item | None = None, by: User = alex, **kw) -> Item:
         return items.create_item(db, project, by, type_key=type_key, title=title, parent=parent, **kw)
@@ -614,8 +608,4 @@ def seed_demo(db: Session) -> None:
     reports.create_report(db, project, rita, ReportIn(title="Requirements status", template="requirements_status",
                                                       description="Lifecycle, coverage and progress"))
     db.commit()
-    if settings.demo_sign_in:
-        log.warning("Demo project %s loaded (users alex/rita/max, password '%s')", DEMO_KEY, DEMO_PASSWORD)
-    else:
-        log.warning("Demo project %s loaded (the demo users cannot sign in%s)", DEMO_KEY,
-                    f"; every signed-in user is {settings.demo_open_role}" if settings.demo_open_role else "")
+    log_loaded(settings, "Demo project", DEMO_KEY, [n for n, _, _ in DEMO_USERS])

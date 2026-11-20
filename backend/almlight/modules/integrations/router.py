@@ -154,10 +154,21 @@ def _project_by_key(db: Session, key: str) -> Project:
 
 
 async def _body(request: Request) -> bytes:
-    body = await request.body()
-    if len(body) > MAX_HOOK_BODY:
-        raise NotFound("Payload too large")
-    return body
+    """The raw body of an inbound hook, never more than ``MAX_HOOK_BODY``: a declared length above it is refused before
+    anything is read, and the stream is counted so that a chunked body (or a lying header) stops at the limit."""
+    declared = request.headers.get("content-length", "").strip()
+    if declared.isascii() and declared.isdigit():
+        digits = declared.lstrip("0") or "0"
+        if len(digits) > 19 or int(digits) > MAX_HOOK_BODY:
+            raise NotFound("Payload too large")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_HOOK_BODY:
+            raise NotFound("Payload too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @router.post("/hooks/github/{project_key}", tags=["inbound hooks"])

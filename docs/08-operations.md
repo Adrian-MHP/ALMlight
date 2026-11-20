@@ -40,7 +40,7 @@ If `ALMLIGHT_ADMIN_PASSWORD` is empty, a password is generated once and printed 
 | `ALMLIGHT_DEMO_OPEN_ROLE` | empty | `viewer`, `contributor` or `reviewer`: every signed-in user can open the demo project with this role |
 | `ALMLIGHT_LOGIN_MAX_FAILURES` / `ALMLIGHT_LOGIN_WINDOW_SECONDS` | `10` / `900` | Failed sign-ins per user name within the window before further attempts are refused (three times as many per client address); `0` switches it off |
 | `ALMLIGHT_COOKIE_SECURE` | `false` | `true` behind HTTPS |
-| `ALMLIGHT_MAX_UPLOAD_MB` | `100` | Upload limit per file |
+| `ALMLIGHT_MAX_UPLOAD_MB` | `100` | Upload limit per attached file. The offline results, test-case and CI result files have their own fixed limit of 20 MB (and element, row and zip caps, [9.16](09-api-and-integrations.md#916-test-runs-selection-pinning-metrics-exports-and-templates)); uploads are not rate limited. Above all of these sits one fixed ceiling on any request body: the larger of this value and 200 MB (the project archive), plus 1 MB for the form around the file; more is refused with `413` before it is spooled (also for a chunked body) |
 | `ALMLIGHT_MAX_IMAGE_MB` | `15` | Size limit of images in rich text |
 | `ALMLIGHT_COLLAB_LEAVE_GRACE_SECONDS` | `8` | Live editing: save this long after the last editor left |
 | `ALMLIGHT_COLLAB_IDLE_SECONDS` | `300` | Live editing: save after this idle time while people are connected |

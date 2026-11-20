@@ -1,0 +1,54 @@
+[
+  {
+    "uri": "features/sensor.feature",
+    "id": "sensor",
+    "keyword": "Feature",
+    "name": "Sensor",
+    "line": 1,
+    "tags": [{"name": "@sensor", "line": 1}],
+    "elements": [
+      {
+        "keyword": "Background",
+        "type": "background",
+        "name": "",
+        "steps": [{"keyword": "Given ", "name": "a rig", "result": {"status": "passed", "duration": 1000000}}]
+      },
+      {
+        "id": "sensor;full-scale",
+        "keyword": "Scenario",
+        "type": "scenario",
+        "name": "Full scale",
+        "tags": [],
+        "steps": [{"keyword": "Then ", "name": "full scale reads 10 bar", "result": {"status": "passed", "duration": 120000000}}]
+      },
+      {
+        "id": "sensor;current-loop",
+        "keyword": "Scenario",
+        "type": "scenario",
+        "name": "Current loop",
+        "tags": [{"name": "@TC-2", "line": 9}],
+        "steps": [
+          {"keyword": "Given ", "name": "10 bar", "result": {"status": "passed", "duration": 100000000}},
+          {"keyword": "Then ", "name": "20.0 mA", "result": {"status": "failed", "duration": 200000000, "error_message": "expected 20.0 mA, got 19.2 mA"}},
+          {"keyword": "And ", "name": "stable", "result": {"status": "skipped", "duration": 0}}
+        ]
+      },
+      {
+        "id": "sensor;offset",
+        "keyword": "Scenario",
+        "type": "scenario",
+        "name": "Offset",
+        "tags": [{"name": "@TC-3", "line": 14}],
+        "steps": [{"keyword": "Given ", "name": "no rig", "result": {"status": "skipped"}}]
+      },
+      {
+        "id": "sensor;unmapped",
+        "keyword": "Scenario",
+        "type": "scenario",
+        "name": "Unmapped",
+        "tags": [],
+        "steps": [{"keyword": "Then ", "name": "ok", "result": {"status": "passed", "duration": 1000000}}]
+      }
+    ]
+  }
+]

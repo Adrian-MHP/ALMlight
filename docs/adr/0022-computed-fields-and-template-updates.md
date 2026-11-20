@@ -17,3 +17,6 @@ step through the normal, data-validated model update; nothing existing is change
 capabilities without migrations of their own model. − No conditionals or lookups in formulas (tables such as ISO
 26262 ASIL determination need a future lookup kind). − Renamed or changed template elements are not propagated —
 on purpose, they are the project's tailoring.
+
+**Update (ADR-0038).** The lookup kind named above exists: a `matrix` computed field (a table over two enum fields)
+and scored enum options that formulas read. See [ADR-0038](0038-rating-matrices-scored-options-and-template-categories.md).

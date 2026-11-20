@@ -502,8 +502,13 @@ def sort_expressions(project: Project, sort: str) -> list[Any] | None:
     if f is None:
         raise ValidationFailed(f"Unknown sort field '{name}'")
     el = Item.fields[f.key]
-    expr: Any = case((func.jsonb_typeof(el) == "number", el.astext.cast(Numeric)), else_=None) \
-        if f.type in ("integer", "number") else el.astext
+    if f.type in ("integer", "number"):
+        expr: Any = case((func.jsonb_typeof(el) == "number", el.astext.cast(Numeric)), else_=None)
+    elif f.type == "enum" and f.options:
+        # an enum sorts by the order its options are declared in (low < medium < high), not by the key text
+        expr = case(*[(el.astext == o.key, n) for n, o in enumerate(f.options)], else_=None)
+    else:
+        expr = el.astext
     expr = expr.desc().nulls_last() if desc else expr.asc().nulls_last()
     return [expr, Item.type_key, Item.seq]
 

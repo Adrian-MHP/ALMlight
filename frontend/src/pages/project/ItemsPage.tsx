@@ -16,6 +16,7 @@ import { ItemPreview } from "@/components/ItemPreview";
 import { ItemLink, StateBadge, TypeBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
 import { QueryBar } from "@/components/QueryBar";
+import { downloadFile } from "@/components/RunParts";
 import { fmtRelative, fmtValue } from "@/lib/format";
 import { legacyToConditions, queryFields, topLeaves } from "@/lib/queryFields";
 import { ItemFormModal } from "./ItemFormModal";
@@ -180,6 +181,17 @@ export function ItemsPage() {
                 <Menu.Label>{data ? tx("Current view: {total} item(s)", { total: data.total }) : tx("Current view")}</Menu.Label>
                 <Menu.Item component="a" href={downloadUrl(`/projects/${key}/export.xlsx${exportQs}`)} data-testid="export-xlsx">{tx("Excel (.xlsx)")}</Menu.Item>
                 <Menu.Item component="a" href={downloadUrl(`/projects/${key}/export.csv${exportQs}`)} data-testid="export-csv">{tx("CSV")}</Menu.Item>
+                {singleType && model.config.semantics.test_case_types.includes(singleType.key) && (
+                  <>
+                    <Menu.Divider />
+                    {(["xlsx", "csv", "json"] as const).map((ext) => (
+                      <Menu.Item key={ext} onClick={() => downloadFile(`/projects/${key}/test-cases/export.${ext}${exportQs}`, `${key}-test-cases.${ext}`)}
+                        data-testid={`export-cases-${ext}`}>
+                        {ext === "xlsx" ? tx("Test cases with steps (.xlsx)") : ext === "csv" ? tx("Test cases with steps (.csv)") : tx("Test cases with steps (.json)")}
+                      </Menu.Item>
+                    ))}
+                  </>
+                )}
                 <Menu.Divider />
                 <Menu.Item component="a" href={downloadUrl(`/projects/${key}/reqif`)}>{tx("ReqIF (all requirements)")}</Menu.Item>
               </Menu.Dropdown>

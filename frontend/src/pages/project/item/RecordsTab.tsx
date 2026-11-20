@@ -15,6 +15,7 @@ import { tx } from "@/lib/i18n";
 import { useProjectCtx } from "../ProjectLayout";
 import { AddTestCasesDialog } from "./AddTestCasesDialog";
 import { ExecuteRecord } from "./ExecuteRecord";
+import { ImportResultsDialog } from "./ImportResultsDialog";
 
 const RESULT_ORDER = ["passed", "failed", "blocked", "skipped", "not_run"] as const;
 
@@ -26,6 +27,7 @@ export function RecordsTab({ item }: { item: ItemDetail }) {
     ? tx("The run is {v} — its results are locked.", { v: (item.lifecycle.label ?? "frozen").toLowerCase() })
     : tx("Recording results needs the contributor role in this project.");
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -63,6 +65,7 @@ export function RecordsTab({ item }: { item: ItemDetail }) {
             <Button size="xs" variant="light" color="red" leftSection={<IconTrash size={14} />} disabled={!selectedShown.length} loading={remove.isPending}
               onClick={() => remove.mutate(selectedShown.map((r) => r.id))} data-testid="remove-selected">{tx("Remove selected")}</Button>
           )}
+          {editable && <Button size="xs" variant="default" leftSection={<IconUpload size={14} />} onClick={() => setImporting(true)} data-testid="import-results">{tx("Import results")}</Button>}
           <TextInput size="xs" placeholder={tx("Search key, title, text…")} value={search} onChange={(e) => changeSearch(e.currentTarget.value)} data-testid="records-search" w={200} />
         </Group>
         <Group gap="xs">
@@ -94,6 +97,7 @@ export function RecordsTab({ item }: { item: ItemDetail }) {
         </Table.ScrollContainer>
       </Card>
       {editable && <AddTestCasesDialog run={item} records={records} opened={adding} onClose={() => setAdding(false)} />}
+      {editable && <ImportResultsDialog runKey={item.key} opened={importing} onClose={() => setImporting(false)} />}
     </>
   );
 }

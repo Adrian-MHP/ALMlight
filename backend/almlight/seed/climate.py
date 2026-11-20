@@ -20,32 +20,24 @@ one ``demonstrates`` link is suspect.
 
 from __future__ import annotations
 
-import logging
-import secrets
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.config import get_settings
-from almlight.core.security import hash_password, verify_password
-from almlight.modules.audit import service as audit
 from almlight.modules.baselines import service as baselines
 from almlight.modules.diagrams import service as diagrams
 from almlight.modules.identity.models import User
-from almlight.modules.identity.service import create_user
 from almlight.modules.items import service as items
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links
-from almlight.modules.projects import service as projects
-from almlight.modules.projects.models import Project, ProjectMember
+from almlight.modules.projects.models import Project
 from almlight.modules.verification import service as verification
 from almlight.modules.workflow import engine
+from almlight.seed._common import close_demo_sign_in, load_project, log_loaded
 
-log = logging.getLogger("almlight.seed")
 NIM_KEY = "NIM"
-DEMO_PASSWORD = "demo1234"
 TEMPLATE_KEY = "function_oriented"
 
 PROJECT_NAME = "Nimbus Climate Controller (fictional demo)"
@@ -561,11 +553,6 @@ PATHS = {
 STATE_OF = {"draft": "draft", "review": "in_review", "approved": "approved"}  # requirement final states
 
 
-def _user(db: Session, username: str, name: str, password: str) -> User:
-    """A new account; ``seed_climate`` has checked that no account of this name exists."""
-    return create_user(db, None, username=username, display_name=name, password=password)
-
-
 class _Builder:
     def __init__(self, db: Session, project: Project, users: dict[str, User], password: str) -> None:
         self.db, self.project, self.u, self.password = db, project, users, password
@@ -848,52 +835,16 @@ class _Builder:
             diagrams.layout(self.db, self.project, self.u["mona"], diagram)
 
 
-def _close_demo_sign_in(db: Session) -> None:
-    """Give the demo users a fresh random password nobody knows (audited), once.
-
-    With ``demo_sign_in`` off this runs at every start, also on an installation that was started once with sign-in
-    on and so still has the known password. It touches only the accounts this seed created (members of the NIM
-    project with one of the five demo names) and only while they still have the known demo password, so a restart
-    changes nothing a second time and writes no further audit entries. Existing sessions and API tokens are not
-    touched.
-    """
-    project = db.execute(select(Project).where(Project.key == NIM_KEY)).scalar_one_or_none()
-    if project is None:
-        return
-    members = select(ProjectMember.user_id).where(ProjectMember.project_id == project.id)
-    names = [name for name, _, _ in USERS]
-    demo_users = db.execute(select(User).where(User.username.in_(names), User.id.in_(members))).scalars().all()
-    known = [u for u in demo_users if u.password_hash and verify_password(u.password_hash, DEMO_PASSWORD)]
-    for user in known:
-        user.password_hash = hash_password(secrets.token_urlsafe(24))
-        audit.record(db, actor=None, action="user.password_changed", entity_type="user", entity_id=user.id,
-                     summary=f"{user.username} changed the password",  # an existing, translated text
-                     details={"reason": "demo sign-in switched off: random password"})
-    if known:
-        db.commit()
-
-
 def seed_climate(db: Session) -> None:
     settings = get_settings()
     if not settings.demo_sign_in:
-        _close_demo_sign_in(db)  # before the early return below
-    if db.execute(select(Project.id).where(Project.key == NIM_KEY)).scalar():
-        return
-    taken = db.execute(select(User.username).where(User.username.in_([n for n, _, _ in USERS]))).scalars().all()
-    if taken:  # never adopt an account that was not created by this seed: no role is granted to a real person
-        log.warning("Climate demo project %s not loaded: the user name(s) %s already exist", NIM_KEY,
-                    ", ".join(sorted(taken)))
-        return
+        close_demo_sign_in(db, NIM_KEY, [n for n, _, _ in USERS])  # before the early return below
     # the password is also used for the electronic signatures of the approvals below
-    password = DEMO_PASSWORD if settings.demo_sign_in else secrets.token_urlsafe(24)
-    admin = db.execute(select(User).where(User.is_admin.is_(True)).order_by(User.created_at)).scalars().first()
-    users = {name: _user(db, name, display, password) for name, display, _ in USERS}
-    project = projects.create_project(db, admin, key=NIM_KEY, name=PROJECT_NAME, template_key=TEMPLATE_KEY,
-                                      description=DESCRIPTION)
-    for name, _, role in USERS:
-        projects.set_member(db, admin, project, users[name], role)
-    if settings.demo_open_role:  # everyone who signs in can open the project
-        projects.update_project(db, admin, project, open_role=settings.demo_open_role)
+    loaded = load_project(db, settings, label="Climate demo project", key=NIM_KEY, name=PROJECT_NAME,
+                          template_key=TEMPLATE_KEY, description=DESCRIPTION, users=USERS)
+    if loaded is None:
+        return
+    project, users, password = loaded
 
     b = _Builder(db, project, users, password)
     b.feature_model()
@@ -914,9 +865,4 @@ def seed_climate(db: Session) -> None:
     baselines.create_baseline(db, project, users["vera"], name="Compliance state Pro platform (fictional)",
                               description="Requirements, evidence and structure of the Pro platform")
     db.commit()
-    if settings.demo_sign_in:
-        log.warning("Climate demo project %s loaded (users ines/paul/vera/theo/mona, password '%s')", NIM_KEY,
-                    DEMO_PASSWORD)
-    else:
-        log.warning("Climate demo project %s loaded (the demo users cannot sign in%s)", NIM_KEY,
-                    f"; every signed-in user is {settings.demo_open_role}" if settings.demo_open_role else "")
+    log_loaded(settings, "Climate demo project", NIM_KEY, [n for n, _, _ in USERS])

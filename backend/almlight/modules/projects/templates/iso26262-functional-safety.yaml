@@ -1,0 +1,1417 @@
+# Process template: functional safety for road vehicles, oriented to ISO 26262 with SOTIF (ISO 21448).
+#
+# Orientation, not compliance: the template structures the work products of the standards (item definition, hazard
+# analysis and risk assessment, safety goals, the requirement levels down to hardware and software, safety mechanisms,
+# validation, SOTIF scenarios). It ships no standard text. The ASIL formula and bands of the hazard type reproduce the
+# standard's ASIL determination rule: confirm them against the licensed text before use. It does not make a product
+# compliant; the organisation's process, evidence and assessment do (docs/23-safety-security-library.md).
+#
+# Derived from systems-engineering.yaml. Kept unchanged so that documents, verification, change control, planning,
+# imports and the architecture editor keep working: specification, heading, function, system_element, interface,
+# diagram, test_case, test_run, test_run_template, problem_report, change_request, change_order, document, release,
+# task, risk; links contains, derives_from, satisfies, realizes, connects, verifies, documented_by, affects,
+# implements, escalates_to, relates_to, mitigated_by, risk_for, planned_in, created_from, part_of, depends_on; all
+# backbone workflows. The hazard type keeps the field keys the medini analyze HARA import fills (malfunction,
+# operational_situation, hazardous_event, s, e, c, external_id), the safety goal the ones of its goal mapping.
+# Dropped on purpose: feature, variant, requires, excludes (150 % model: the variants page is hidden) and the
+# function-orientation types (their views stay off).
+# New: workflows `analysis` and `assessed_document` (two approvals).
+key: iso26262_functional_safety
+label: Functional Safety (ISO 26262, with SOTIF)
+description: >-
+  Hazard analysis with computed ASIL, safety goals, safety requirements down to hardware and software, safety
+  mechanisms, FMEA, validation and SOTIF scenarios, traceable from hazard to test. Oriented to ISO 26262 and ISO 21448;
+  not a statement of compliance. The ASIL rule reproduces the standard's determination: confirm it against the
+  licensed text.
+category: safety_security
+standards: [ISO 26262, ISO 21448]
+version: 1
+revision_scheme: letters
+
+# Presentation only: the variants page is not part of this model.
+hidden_pages: [variants]
+
+semantics:
+  stakeholder_types: [safety_goal]
+  element_types: [system_element]
+  test_case_types: [test_case]
+  test_run_type: test_run
+  test_run_template_type: test_run_template
+  defect_type: problem_report
+  risk_type: risk
+  mitigation_link: mitigated_by
+  derives_link: derives_from
+  satisfies_link: satisfies
+  verifies_link: verifies
+  release_type: release
+  planned_link: planned_in
+  task_type: task
+  function_types: [function]
+  realizes_link: realizes
+  chain_type: null            # function-orientation views are off
+  compliance_types: []
+  evidence_types: []
+  function_kind_field: null
+  function_owner_field: null
+  shelf_status_field: null
+  chain_kind_field: null
+  chain_owner_field: null
+
+item_types:
+  - key: specification
+    label: Specification
+    prefix: SPEC
+    category: document
+    document: true
+    workflow: assessed_document
+    description: A controlled document assembled from items (plan, concept, report or case); released with two approvals.
+    fields:
+      - key: doc_kind
+        label: Document kind
+        type: enum
+        options:
+          - {key: item_definition, label: Item definition}
+          - {key: hara_report, label: HARA report}
+          - {key: functional_safety_concept, label: Functional safety concept}
+          - {key: technical_safety_concept, label: Technical safety concept}
+          - {key: safety_plan, label: Safety plan}
+          - {key: safety_analysis_report, label: Safety analysis report}
+          - {key: validation_report, label: Validation report}
+          - {key: safety_case, label: Safety case}
+          - {key: other, label: Other}
+
+  - key: item
+    label: Item
+    prefix: ITM
+    category: architecture
+    workflow: element
+    change_controlled: true
+    description: The vehicle function or system under analysis; functions, elements and interfaces belong to it.
+    fields:
+      - {key: item_scope, label: Item scope, type: text}
+      - {key: operating_modes, label: Operating modes, type: text}
+      - {key: assumptions, label: Assumptions, type: text}
+      - {key: known_limitations, label: Known limitations, type: text}
+      - {key: development_kind, label: Development kind, type: enum, options: [{key: new, label: New development}, {key: modification, label: Modification}, {key: reuse_of_proven, label: Reuse of a proven item}]}
+      - {key: safety_plan_ref, label: Safety plan reference, type: string}
+
+  - key: hazard
+    label: Hazard
+    prefix: HAZ
+    category: risk
+    workflow: analysis
+    description: Hazardous event of the hazard analysis and risk assessment, rated by severity, exposure and controllability; the ASIL follows from the rating; mitigated by safety goals.
+    fields:
+      - {key: malfunction, label: Malfunction, type: string}
+      - {key: operational_situation, label: Operational situation, type: string}
+      - {key: hazardous_event, label: Hazardous event, type: text}
+      - {key: s, label: Severity S (0-3), type: integer, min: 0, max: 3, help: "Harm class 0 to 3: 0 no harm, 3 risk to life; define the classes in the project's safety plan"}
+      - {key: e, label: Exposure E (0-4), type: integer, min: 0, max: 4, help: "Exposure class 0 to 4: how likely the situation is, 0 negligible, 4 very frequent"}
+      - {key: c, label: Controllability C (0-3), type: integer, min: 0, max: 3, help: "Controllability class 0 to 3: 0 most drivers handle it, 3 most drivers could not avoid it"}
+      - {key: s_rationale, label: Rationale for S, type: text}
+      - {key: e_rationale, label: Rationale for E, type: text}
+      - {key: c_rationale, label: Rationale for C, type: text}
+      - {key: asil_score, label: ASIL score, type: integer, formula: "min(s, 1) * min(e, 1) * min(c, 1) * (s + e + c)", help: "Sum of S, E and C, 0 when a class is 0; the bands below map it to QM or ASIL A to D. Reproduces the standard's determination rule: confirm against the licensed text"}
+      - key: asil
+        label: ASIL
+        type: enum
+        options: &asil_opts [{key: qm, label: QM, color: gray}, {key: a, label: ASIL A, color: yellow}, {key: b, label: ASIL B, color: orange}, {key: c, label: ASIL C, color: red}, {key: d, label: ASIL D, color: grape}]
+        help: "Bands of the determination rule: confirm against the licensed text."
+        classify: {field: asil_score, bands: [[0, qm], [7, a], [8, b], [9, c], [10, d]]}
+      - {key: external_id, label: External ID, type: string, help: "ID in the safety analysis tool (e.g. medini analyze)"}
+
+  - key: safety_goal
+    label: Safety Goal
+    prefix: SG
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Top-level safety requirement derived from hazardous events; carries the ASIL, the safe state and the fault tolerant time interval.
+    fields:
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+      - {key: safe_state, label: Safe state, type: string}
+      - {key: ftti, label: FTTI, type: string, help: "Fault tolerant time interval, e.g. 100 ms"}
+      - {key: validation_criteria, label: Validation criteria, type: text}
+      - {key: rationale, label: Rationale, type: text}
+      - {key: external_id, label: External ID, type: string, help: "ID in the safety analysis tool (e.g. medini analyze)"}
+      - &f_est {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: functional_safety_requirement
+    label: Functional Safety Requirement
+    prefix: FSR
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Requirement of the functional safety concept, derived from a safety goal.
+    fields:
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+      - {key: safe_state, label: Safe state, type: string}
+      - {key: ftti, label: FTTI, type: string, help: "Fault tolerant time interval, e.g. 100 ms"}
+      - {key: verification_method, label: Verification method, type: enum, options: &ver_opts [test, analysis, inspection, review]}
+      - {key: rationale, label: Rationale, type: text}
+      - &f_origin {key: asil_origin, label: ASIL of the original requirement, type: enum, default: none, options: &origin_opts [{key: none, label: Not decomposed}, {key: a, label: ASIL A}, {key: b, label: ASIL B}, {key: c, label: ASIL C}, {key: d, label: ASIL D}], help: "Set when the requirement is part of an ASIL decomposition: the ASIL it was decomposed from"}
+      - &f_partner {key: decomposition_partner_asil, label: ASIL of the decomposition partner, type: enum, default: none, options: [{key: none, label: Not decomposed}, {key: qm, label: QM}, {key: a, label: ASIL A}, {key: b, label: ASIL B}, {key: c, label: ASIL C}, {key: d, label: ASIL D}]}
+      - &f_indep {key: independence_argument, label: Independence argument, type: text, help: "Why the decomposed requirements are independent; checked by the organisation, not by the tool"}
+      - *f_est
+
+  - key: technical_safety_requirement
+    label: Technical Safety Requirement
+    prefix: TSR
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Requirement of the technical safety concept, derived from a functional safety requirement.
+    fields:
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+      - {key: fault_reaction, label: Fault reaction, type: text}
+      - {key: diagnostic_coverage_target, label: Diagnostic coverage target, type: enum, options: [{key: not_required, label: Not required}, {key: low, label: Low}, {key: medium, label: Medium}, {key: high, label: High}]}
+      - {key: verification_method, label: Verification method, type: enum, options: *ver_opts}
+      - {key: rationale, label: Rationale, type: text}
+      - *f_origin
+      - *f_partner
+      - *f_indep
+      - *f_est
+
+  - key: hardware_safety_requirement
+    label: Hardware Safety Requirement
+    prefix: HWSR
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Safety requirement allocated to hardware, derived from a technical safety requirement.
+    fields:
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+      - {key: spfm_target, label: Single-point fault metric target (%), type: number, min: 0, max: 100}
+      - {key: lfm_target, label: Latent fault metric target (%), type: number, min: 0, max: 100}
+      - {key: pmhf_target, label: Probabilistic metric target (1/h), type: number, min: 0}
+      - {key: verification_method, label: Verification method, type: enum, options: *ver_opts}
+      - {key: rationale, label: Rationale, type: text}
+      - *f_origin
+      - *f_partner
+      - *f_indep
+      - *f_est
+
+  - key: software_safety_requirement
+    label: Software Safety Requirement
+    prefix: SWSR
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: Safety requirement allocated to software, derived from a technical safety requirement.
+    fields:
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+      - {key: freedom_from_interference, label: Freedom from interference required, type: boolean, default: false}
+      - {key: verification_method, label: Verification method, type: enum, options: *ver_opts}
+      - {key: rationale, label: Rationale, type: text}
+      - *f_origin
+      - *f_partner
+      - *f_indep
+      - *f_est
+
+  - key: safety_mechanism
+    label: Safety Mechanism
+    prefix: SM
+    category: requirement
+    workflow: requirement
+    description: A measure that detects, reacts to or avoids a fault, with its diagnostic coverage and reaction time.
+    fields:
+      - {key: mechanism_kind, label: Mechanism kind, type: enum, options: [detection, reaction, avoidance, degradation]}
+      - {key: diagnostic_coverage, label: Diagnostic coverage, type: enum, options: [{key: none, label: None}, {key: low, label: Low}, {key: medium, label: Medium}, {key: high, label: High}]}
+      - {key: fault_reaction, label: Fault reaction, type: text}
+      - {key: reaction_time_ms, label: "Reaction time [ms]", type: number, min: 0}
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts}
+
+  - key: system_requirement
+    label: System Requirement
+    prefix: SYS
+    category: requirement
+    workflow: requirement
+    change_controlled: true
+    description: What the system must do or be — solution-neutral and verifiable.
+    fields:
+      - {key: priority, label: Priority, type: enum, options: [must, should, could, wont], default: should}
+      - key: kind
+        label: Kind
+        type: enum
+        options: [functional, performance, interface, environmental, safety, security, regulatory, constraint]
+        default: functional
+      - {key: verification_method, label: Verification method, type: enum, options: [test, analysis, inspection, demonstration], default: test}
+      - {key: safety_relevant, label: Safety relevant, type: boolean, default: false}
+      - {key: asil, label: ASIL, type: enum, options: *asil_opts, help: "Automotive Safety Integrity Level (ISO 26262), inherited from the safety goal"}
+      - {key: safe_state, label: Safe state, type: string}
+      - {key: ftti, label: FTTI, type: string, help: "Fault tolerant time interval, e.g. 100 ms"}
+      - {key: rationale, label: Rationale, type: text}
+      - *f_est
+
+  - key: safety_validation
+    label: Safety Validation
+    prefix: SVAL
+    category: verification
+    workflow: analysis
+    description: Record that a safety goal is valid and achieved at the level of the item, with criteria and result.
+    fields:
+      - {key: validation_kind, label: Validation kind, type: enum, options: [{key: system_test, label: Test on the system}, {key: simulation, label: Simulation}, {key: analysis, label: Analysis}, {key: review, label: Review}]}
+      - {key: acceptance_criteria, label: Acceptance criteria, type: text}
+      - {key: result, label: Result, type: enum, default: planned, options: [{key: planned, label: Planned}, {key: passed, label: Passed}, {key: failed, label: Failed}, {key: partly, label: Partly passed}]}
+      - {key: report_ref, label: Report reference, type: string}
+
+  - key: triggering_condition
+    label: Triggering Condition
+    prefix: TRC
+    category: risk
+    workflow: analysis
+    description: A condition that can trigger a hazardous behaviour of a functional insufficiency (SOTIF).
+    fields:
+      - {key: condition, label: Condition, type: text}
+      - {key: condition_kind, label: Condition kind, type: enum, options: [{key: environment, label: Environment}, {key: user_behaviour, label: User behaviour}, {key: system_state, label: System state}, {key: other, label: Other}]}
+
+  - key: functional_insufficiency
+    label: Functional Insufficiency
+    prefix: FIN
+    category: risk
+    workflow: analysis
+    description: A limitation of the intended function or its sensors that can lead to a hazard without a fault (SOTIF).
+    fields:
+      - {key: insufficiency_kind, label: Insufficiency kind, type: enum, options: [perception, decision, actuation, other]}
+      - {key: known, label: Known, type: boolean, default: true}
+
+  - key: sotif_scenario
+    label: SOTIF Scenario
+    prefix: SCN
+    category: risk
+    workflow: analysis
+    description: A scenario classified as known or unknown, safe or unsafe, with its acceptance criterion and validation target.
+    fields:
+      - {key: area, label: Scenario area, type: enum, options: [{key: known_safe, label: Known and safe}, {key: known_unsafe, label: Known and unsafe}, {key: unknown_unsafe, label: Unknown and unsafe}, {key: unknown_safe, label: Unknown and safe}]}
+      - {key: acceptance_criterion, label: Acceptance criterion, type: text}
+      - {key: validation_target, label: Validation target, type: text}
+
+  - key: risk
+    label: Risk
+    prefix: RSK
+    category: risk
+    workflow: risk
+    description: Hazard or failure mode rated by severity, occurrence and detection (FMEA); mitigated by requirements and tests.
+    fields:
+      - {key: failure_mode, label: Failure mode / hazard, type: string}
+      - {key: effect, label: Effect, type: text}
+      - {key: cause, label: Cause, type: text}
+      - {key: severity, label: Severity (S), type: integer, min: 1, max: 10, help: "1 = no effect ... 10 = hazardous without warning"}
+      - {key: occurrence, label: Occurrence (O), type: integer, min: 1, max: 10, help: "1 = remote ... 10 = very high"}
+      - {key: detection, label: Detection (D), type: integer, min: 1, max: 10, help: "1 = certain detection ... 10 = undetectable"}
+      - {key: rpn, label: Risk priority number (RPN), type: integer, formula: "severity * occurrence * detection"}
+      - key: risk_level
+        label: Risk level
+        type: enum
+        options: [{key: low, label: Low, color: green}, {key: medium, label: Medium, color: yellow}, {key: high, label: High, color: red}]
+        help: "Example bands; calibrate before use."
+        classify: {field: rpn, bands: [[1, low], [80, medium], [200, high]]}
+      - {key: mitigation, label: Mitigation, type: text}
+      - {key: severity_after, label: Severity after mitigation, type: integer, min: 1, max: 10}
+      - {key: occurrence_after, label: Occurrence after mitigation, type: integer, min: 1, max: 10}
+      - {key: detection_after, label: Detection after mitigation, type: integer, min: 1, max: 10}
+      - {key: rpn_after, label: Residual RPN, type: integer, formula: "severity_after * occurrence_after * detection_after"}
+      - key: residual_level
+        label: Residual risk level
+        type: enum
+        options: [{key: low, label: Low, color: green}, {key: medium, label: Medium, color: yellow}, {key: high, label: High, color: red}]
+        help: "Example bands; calibrate before use."
+        classify: {field: rpn_after, bands: [[1, low], [80, medium], [200, high]]}
+      - {key: analysis_kind, label: Analysis kind, type: enum, options: [{key: fmea, label: FMEA}, {key: fmeda, label: FMEDA}, {key: fta, label: FTA}, {key: dfa, label: DFA}, {key: other, label: Other}]}
+      - {key: can_violate_goal, label: Can violate a safety goal, type: boolean, default: false}
+
+  - key: system_element
+    label: System Element
+    prefix: SE
+    category: architecture
+    workflow: element
+    change_controlled: true
+    description: Logical or physical building block — product, system, subsystem, module or component.
+    fields:
+      - key: level
+        label: Level
+        type: enum
+        required: true
+        options: [product, system, subsystem, module, component]
+        default: module
+      - {key: perspective, label: Perspective, type: enum, options: [logical, physical], default: logical}
+      - key: discipline
+        label: Discipline
+        type: enum
+        options: [mechatronic, hardware, software, mechanical, electrical]
+      - key: reuse_strategy
+        label: Reuse strategy
+        type: enum
+        options: [new, modified, reused, standard, purchased]
+        help: Decision per element — develop new, modify, reuse unchanged, standard part or buy.
+      - {key: part_number, label: Part number, type: string}
+      - {key: supplier, label: Supplier, type: string}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+      - {key: asil, label: ASIL allocated, type: enum, options: *asil_opts}
+      - {key: safety_related, label: Safety related, type: boolean, default: false}
+
+  - key: test_case
+    label: Test Case
+    prefix: TC
+    category: verification
+    workflow: test_case
+    description: How a requirement or element is verified or validated.
+    fields:
+      - key: test_level
+        label: Test level
+        type: enum
+        options: [unit, integration, system, acceptance, validation]
+        default: system
+      - {key: method, label: Method, type: enum, options: [manual, automated, hil, analysis, inspection], default: manual}
+      - {key: automation_id, label: Automation ID, type: string, help: "Test name in CI results (e.g. JUnit classname.name)"}
+      - {key: preconditions, label: Preconditions, type: text}
+      - {key: test_steps, label: Test steps, type: steps, help: "Step-by-step actions with expected results; executed one by one in test runs"}
+      - {key: steps, label: Steps (free text), type: text}
+      - {key: expected_result, label: Expected result, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+      - {key: safety_level, label: Safety level, type: enum, options: [functional, technical, hardware, software, validation]}
+
+  # --- backbone: structure, verification, change, planning (identical in every template of the family) -------------
+  - key: heading
+    label: Heading
+    prefix: H
+    category: document
+    description: Chapter heading inside a specification.
+
+  - key: function
+    label: Function
+    prefix: FN
+    category: architecture
+    workflow: element
+    description: What the system does, independent of the solution (RFLP "F").
+
+  - key: interface
+    label: Interface
+    prefix: IF
+    category: architecture
+    workflow: element
+    description: Mechanical, electrical, data or software interface between elements.
+    fields:
+      - {key: interface_kind, label: Interface kind, type: enum, options: [mechanical, electrical, data, software, fluid, thermal]}
+      - {key: standardized, label: Standardized, type: boolean, default: false}
+
+  - key: diagram
+    label: Architecture Diagram
+    prefix: DIA
+    category: architecture
+    workflow: element
+    description: >-
+      A view of the architecture: elements, functions, interfaces and requirements of this project, placed on a
+      canvas. The elements stay items of the project — a diagram shows them, it does not own them, and a
+      relationship drawn here is a real link.
+    fields:
+      - key: viewpoint
+        label: Viewpoint
+        type: enum
+        options:
+          - {key: context, label: System context}
+          - {key: decomposition, label: Decomposition}
+          - {key: internal, label: Internal structure and interfaces}
+          - {key: allocation, label: Requirements allocation}
+          - {key: deployment, label: Physical/deployment}
+          - {key: free, label: Free}
+        default: free
+        help: What the diagram is for. It suggests the element and relationship types, it does not restrict them.
+      - {key: content, label: Diagram, type: diagram, help: "Nodes and edges with their places on the canvas"}
+
+  - key: test_run
+    label: Test Run
+    prefix: TR
+    category: verification
+    workflow: test_run
+    description: Execution of a set of test cases against a build, variant or baseline.
+    fields:
+      - {key: environment, label: Environment, type: string}
+      - {key: build, label: Build / sample, type: string}
+      - {key: variant, label: Variant, type: string, help: Key of the variant under test}
+      - {key: planned_date, label: Planned date, type: date}
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+
+  - key: test_run_template
+    label: Test Run Template
+    prefix: TRT
+    category: verification
+    workflow: simple
+    description: Properties and selection rule for new test runs.
+    fields:
+      - {key: run_kind, label: Run kind, type: enum, options: [manual, automated, regression, smoke, acceptance, release], default: manual}
+      - {key: environment, label: Environment, type: string}
+      - {key: build, label: Build / sample, type: string}
+      - {key: variant, label: Variant, type: string, help: Key of the variant under test}
+      - {key: parameters, label: Parameters, type: keyvalue, help: "Key/value pairs of this run, e.g. OS = Linux"}
+      - {key: selection_document, label: Specification, type: string, help: Key of the specification whose test cases are selected}
+      - {key: selection_baseline, label: Specification baseline, type: string, pattern: "^[0-9a-fA-F-]{36}$", help: "Optional: freeze on this baseline (its id)"}
+      - {key: selection_query, label: Selection query, type: string, help: "Query language, e.g. type:test_case state:ready"}
+
+  - key: problem_report
+    label: Problem Report
+    prefix: PR
+    category: change
+    workflow: problem_report
+    description: Observed problem or deviation (CMII problem report).
+    fields:
+      - {key: severity, label: Severity, type: enum, options: [minor, major, critical], default: major}
+      - {key: found_in, label: Found in, type: string}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: change_request
+    label: Change Request
+    prefix: CR
+    category: change
+    workflow: change_request
+    description: Proposed change with impact analysis and decision (ECR).
+    fields:
+      - key: reason
+        label: Reason
+        type: enum
+        options: [customer_request, defect, improvement, cost_reduction, regulatory, obsolescence]
+        default: improvement
+      - {key: priority, label: Priority, type: enum, options: [low, medium, high, critical], default: medium}
+      - {key: impact_analysis, label: Impact analysis, type: text}
+      - {key: decision, label: Decision, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: change_order
+    label: Change Order
+    prefix: CO
+    category: change
+    workflow: change_order
+    description: Authorised implementation of a change; releases the revised items (ECO/ECN).
+    fields:
+      - {key: planned_release, label: Planned release, type: date}
+      - {key: implementation_plan, label: Implementation plan, type: text}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: document
+    label: Document
+    prefix: DOC
+    category: document
+    workflow: element
+    change_controlled: true
+    description: Controlled file — drawing, CAD model, datasheet, certificate, report.
+    fields:
+      - key: doc_kind
+        label: Document kind
+        type: enum
+        options: [drawing, cad_model, datasheet, report, certificate, manual, other]
+      - {key: external_ref, label: External reference, type: string, help: "ID in PDM/CAD or another system"}
+      - {key: classification, label: Classification, type: enum, options: [public, internal, confidential], default: internal}
+
+  - key: release
+    label: Release
+    prefix: REL
+    category: planning
+    workflow: release
+    description: A planned release, milestone or iteration with a time frame; requirements, changes and test runs are planned into it.
+    fields:
+      - key: kind
+        label: Kind
+        type: enum
+        options: [{key: release, label: Release}, {key: iteration, label: Iteration / sprint}, {key: milestone, label: Milestone}]
+        default: release
+      - {key: start_date, label: Start, type: date}
+      - {key: due_date, label: Due, type: date}
+      - {key: capacity, label: Capacity, type: number, min: 0, help: "Available effort in the unit of the estimates"}
+      - {key: goal, label: Goal, type: text}
+
+  - key: task
+    label: Task
+    prefix: TSK
+    category: planning
+    workflow: task
+    description: A scheduled piece of work (work package) with dates, progress and dependencies — shown in the timeline.
+    fields:
+      - {key: start_date, label: Start, type: date}
+      - {key: due_date, label: Finish, type: date}
+      - {key: progress, label: Progress (%), type: integer, min: 0, max: 100, default: 0}
+      - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours — used for the resource load and compared with the recorded time"}
+
+link_types:
+  - key: contains
+    label: contains
+    reverse_label: contained in
+    description: Ordered hierarchy — document outline and system decomposition (with quantity).
+    structural: true
+    acyclic: true
+    sources: [specification, heading, system_element, function]
+    targets: [heading, item, hazard, safety_goal, functional_safety_requirement, technical_safety_requirement,
+              hardware_safety_requirement, software_safety_requirement, safety_mechanism, system_requirement,
+              safety_validation, triggering_condition, functional_insufficiency, sotif_scenario, risk, function,
+              system_element, interface, test_case, document, diagram]
+    attributes:
+      - {key: quantity, label: Quantity, type: number, min: 0}
+      - {key: unit, label: Unit, type: enum, options: [pcs, set, m, kg, l]}
+      - {key: find_number, label: Find number, type: string}
+      - {key: effective_from, label: Effective from, type: date}
+      - {key: effective_to, label: Effective until, type: date}
+
+  - key: belongs_to_item
+    label: belongs to item
+    reverse_label: has part
+    description: The item a function, element or interface is part of.
+    suspect_on_target_change: true
+    sources: [function, system_element, interface]
+    targets: [item]
+
+  - key: derives_from
+    label: derives from
+    reverse_label: refined by
+    description: A lower-level requirement is derived from a higher-level one.
+    acyclic: true
+    suspect_on_target_change: true
+    sources: [functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement,
+              software_safety_requirement, system_requirement]
+    targets: [safety_goal, functional_safety_requirement, technical_safety_requirement, system_requirement]
+
+  - key: satisfies
+    label: satisfies
+    reverse_label: allocated to / satisfied by
+    description: Allocation — the element or function satisfies the requirement.
+    suspect_on_target_change: true
+    sources: [system_element, function, interface, safety_mechanism]
+    targets: [safety_goal, functional_safety_requirement, technical_safety_requirement,
+              hardware_safety_requirement, software_safety_requirement, system_requirement]
+
+  - key: verifies
+    label: verifies
+    reverse_label: verified by
+    suspect_on_target_change: true
+    sources: [test_case]
+    targets: [safety_goal, functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement,
+              software_safety_requirement, system_requirement, safety_mechanism, system_element, function, interface]
+
+  - key: mitigated_by
+    label: mitigated by
+    reverse_label: mitigates
+    description: A requirement, design element or test that reduces a risk.
+    sources: [hazard, risk, functional_insufficiency]
+    targets: [safety_goal, functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement,
+              software_safety_requirement, system_requirement, safety_mechanism, system_element, function, test_case]
+    suspect_on_target_change: true
+
+  - key: risk_for
+    label: risk for
+    reverse_label: has risk
+    description: The function, element or interface a risk applies to.
+    sources: [risk, hazard]
+    targets: [function, system_element, interface]
+
+  - key: planned_in
+    label: planned in
+    reverse_label: plans
+    description: Work planned into a release, milestone or iteration (planning does not change the item, so frozen items can be planned).
+    editable_on_frozen_source: true
+    sources: [safety_goal, functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement,
+              software_safety_requirement, system_requirement, safety_mechanism, system_element, test_case, test_run,
+              problem_report, change_request, change_order, task]
+    targets: [release]
+
+  - key: validates
+    label: validates
+    reverse_label: validated by
+    description: A validation record shows that a safety goal is achieved.
+    suspect_on_target_change: true
+    sources: [safety_validation]
+    targets: [safety_goal]
+
+  - key: decomposed_with
+    label: decomposed with
+    reverse_label: decomposed with
+    description: Requirements that share an ASIL decomposition; the independence argument is kept on the requirements.
+    sources: [functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement, software_safety_requirement]
+    targets: [functional_safety_requirement, technical_safety_requirement, hardware_safety_requirement, software_safety_requirement]
+    attributes:
+      - {key: original_asil, label: Original ASIL, type: enum, options: [{key: a, label: ASIL A}, {key: b, label: ASIL B}, {key: c, label: ASIL C}, {key: d, label: ASIL D}]}
+
+  - key: triggers
+    label: triggers
+    reverse_label: triggered by
+    description: A triggering condition can make a functional insufficiency effective.
+    sources: [triggering_condition]
+    targets: [functional_insufficiency]
+
+  - key: leads_to_hazard
+    label: leads to hazard
+    reverse_label: caused by insufficiency
+    description: A functional insufficiency can lead to a hazardous event.
+    sources: [functional_insufficiency]
+    targets: [hazard]
+
+  - key: occurs_in
+    label: occurs in
+    reverse_label: has triggering condition
+    description: The scenario in which a triggering condition occurs.
+    sources: [triggering_condition]
+    targets: [sotif_scenario]
+
+  # --- backbone links used the same way in every template of the family -------------------------------------------
+  - key: realizes
+    label: realizes
+    reverse_label: realized by
+    description: A logical or physical element realises a function (RFLP).
+    suspect_on_target_change: true
+    sources: [system_element]
+    targets: [function]
+
+  - key: connects
+    label: connects
+    reverse_label: connected by
+    sources: [interface]
+    targets: [system_element]
+
+  - key: documented_by
+    label: documented by
+    reverse_label: documents
+    suspect_on_target_change: true
+    sources: ["*"]
+    targets: [document]
+
+  - key: affects
+    label: affects
+    reverse_label: affected by
+    description: Items that a problem, request or order touches (affected / solution items).
+    sources: [problem_report, change_request, change_order]
+    targets: ["*"]
+    attributes:
+      - {key: action, label: Action, type: enum, options: [revise, add, obsolete, review], default: revise}
+
+  - key: implements
+    label: implements
+    reverse_label: implemented by
+    sources: [change_order]
+    targets: [change_request]
+
+  - key: escalates_to
+    label: escalates to
+    reverse_label: raised from
+    sources: [problem_report]
+    targets: [change_request]
+
+  - key: relates_to
+    label: relates to
+    reverse_label: related to
+    editable_on_frozen_source: true
+
+  - key: created_from
+    label: created from
+    reverse_label: template of
+    description: The template a test run was created from; the runs of one template form its group.
+    sources: [test_run]
+    targets: [test_run_template]
+
+  - key: part_of
+    label: part of
+    reverse_label: contains
+    description: Plan hierarchy — an iteration or milestone belongs to a release.
+    editable_on_frozen_source: true
+    acyclic: true
+    sources: [release]
+    targets: [release]
+
+  - key: depends_on
+    label: depends on
+    reverse_label: required for
+    description: Schedule dependency in the timeline — by default the source starts when the target is finished.
+    editable_on_frozen_source: true
+    acyclic: true
+    sources: [task, release]
+    targets: [task, release]
+    attributes:
+      - key: dependency_type
+        label: Dependency type
+        type: enum
+        default: fs
+        options:
+          - {key: fs, label: Finish-to-start}
+          - {key: ss, label: Start-to-start}
+          - {key: ff, label: Finish-to-finish}
+          - {key: sf, label: Start-to-finish}
+      - {key: lag, label: Lag (working days), type: integer, default: 0, help: "Waiting time after the predecessor; negative = lead"}
+
+workflows:
+  # --- backbone workflows (as in systems-engineering.yaml) --------------------------------------------------------
+  - key: requirement
+    label: Requirement lifecycle
+    states:
+      - {key: draft, label: Draft, category: draft, initial: true, color: gray}
+      - {key: in_review, label: In Review, category: review, frozen: true, color: yellow}
+      - {key: approved, label: Approved, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: submit, label: Submit for review, from: [draft], to: in_review}
+      - {key: rework, label: Back to draft, from: [in_review], to: draft, comment_required: true}
+      - key: approve
+        label: Approve
+        from: [in_review]
+        to: approved
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: draft}
+      - {key: make_obsolete, label: Make obsolete, from: [approved], to: obsolete, min_role: reviewer, comment_required: true}
+
+  - key: element
+    label: Maturity (In Work / Frozen / Released)
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: frozen, label: Frozen, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: freeze, label: Freeze for review, from: [in_work], to: frozen}
+      - {key: unfreeze, label: Back to work, from: [frozen], to: in_work}
+      - key: release
+        label: Release
+        from: [frozen]
+        to: released
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: in_work}
+      - {key: make_obsolete, label: Make obsolete, from: [released], to: obsolete, min_role: reviewer, comment_required: true}
+
+  - key: document
+    label: Document release
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: frozen, label: Frozen, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: freeze, label: Freeze for review, from: [in_work], to: frozen}
+      - {key: unfreeze, label: Back to work, from: [frozen], to: in_work}
+      - key: release
+        label: Release
+        from: [frozen]
+        to: released
+        guards: [contained_items_released]
+        approval: {roles: [reviewer], count: 1, signature: true, reject_to: in_work}
+      - {key: make_obsolete, label: Make obsolete, from: [released], to: obsolete, min_role: reviewer, comment_required: true}
+
+  - key: test_case
+    label: Test case lifecycle
+    states:
+      - {key: draft, label: Draft, category: draft, initial: true, color: gray}
+      - {key: ready, label: Ready, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: mark_ready, label: Mark ready, from: [draft], to: ready, min_role: reviewer}
+      - {key: make_obsolete, label: Make obsolete, from: [ready], to: obsolete, min_role: reviewer}
+
+  - key: test_run
+    label: Test run lifecycle
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: in_progress, label: In Progress, category: in_progress, color: blue}
+      - {key: completed, label: Completed, category: closed, frozen: true, color: green}
+      - {key: aborted, label: Aborted, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [planned], to: in_progress}
+      - {key: complete, label: Complete, from: [in_progress], to: completed, guards: [all_records_executed]}
+      - {key: abort, label: Abort, from: [planned, in_progress], to: aborted, comment_required: true}
+
+  - key: problem_report
+    label: Problem report lifecycle
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: red}
+      - {key: in_analysis, label: In Analysis, category: in_progress, color: yellow}
+      - {key: resolved, label: Resolved, category: closed, color: green}
+      - {key: rejected, label: Rejected, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: analyse, label: Start analysis, from: [open], to: in_analysis}
+      - {key: resolve, label: Resolve, from: [in_analysis], to: resolved, comment_required: true}
+      - {key: reject, label: Reject, from: [open, in_analysis], to: rejected, min_role: reviewer, comment_required: true}
+      - {key: reopen, label: Reopen, from: [resolved], to: open}
+
+  - key: change_request
+    label: Change request lifecycle (ECR)
+    states:
+      - {key: submitted, label: Submitted, category: open, initial: true, color: gray}
+      - {key: in_analysis, label: In Analysis, category: in_progress, color: blue}
+      - {key: approved, label: Approved, category: released, frozen: true, released: true, color: green}
+      - {key: rejected, label: Rejected, category: closed, frozen: true, color: red}
+      - {key: closed, label: Closed, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: analyse, label: Start impact analysis, from: [submitted], to: in_analysis}
+      - key: approve
+        label: Approve change
+        from: [in_analysis]
+        to: approved
+        guards: [has_affected_items]
+        approval: {roles: [manager], count: 1, signature: true, reject_to: in_analysis}
+      - {key: reject, label: Reject change, from: [submitted, in_analysis], to: rejected, min_role: manager, comment_required: true}
+      - {key: close, label: Close, from: [approved], to: closed, min_role: manager}
+
+  - key: change_order
+    label: Change order lifecycle (ECO)
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: in_work, label: In Work, category: in_progress, implementation_open: true, color: blue}
+      - {key: in_approval, label: In Approval, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: cancelled, label: Cancelled, category: closed, frozen: true, color: dark}
+    transitions:
+      - {key: start_work, label: Start implementation, from: [planned], to: in_work, guards: [has_affected_items]}
+      - {key: submit, label: Submit for approval, from: [in_work], to: in_approval, guards: [affected_items_revised]}
+      - {key: back_to_work, label: Back to work, from: [in_approval], to: in_work, comment_required: true}
+      - key: release
+        label: Release change
+        from: [in_approval]
+        to: released
+        effects: [release_affected_items]
+        approval: {roles: [manager], count: 1, signature: true, reject_to: in_work}
+      - {key: cancel, label: Cancel, from: [planned, in_work], to: cancelled, min_role: manager, comment_required: true}
+
+  - key: simple
+    label: Active / Obsolete
+    states:
+      - {key: active, label: Active, category: draft, initial: true, color: blue}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: make_obsolete, label: Make obsolete, from: [active], to: obsolete, min_role: reviewer}
+      - {key: reactivate, label: Reactivate, from: [obsolete], to: active, min_role: reviewer}
+
+  - key: risk
+    label: Risk lifecycle
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: red}
+      - {key: mitigated, label: Mitigated, category: in_progress, color: yellow}
+      - {key: accepted, label: Accepted, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: mitigate, label: Mark mitigated, from: [open], to: mitigated}
+      - key: accept
+        label: Accept residual risk
+        from: [mitigated, open]
+        to: accepted
+        approval: {roles: [reviewer, manager], count: 1, signature: true}
+      - {key: reopen, label: Reopen, from: [accepted, mitigated], to: open, min_role: reviewer, comment_required: true}
+      - {key: obsolete, label: Make obsolete, from: [open, mitigated, accepted], to: obsolete, min_role: manager}
+
+  - key: release
+    label: Release plan
+    states:
+      - {key: planned, label: Planned, category: open, initial: true, color: gray}
+      - {key: active, label: Active, category: in_progress, color: blue}
+      - {key: done, label: Done, category: closed, color: green}
+      - {key: cancelled, label: Cancelled, category: obsolete, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [planned], to: active}
+      - {key: finish, label: Finish, from: [active], to: done, min_role: manager}
+      - {key: replan, label: Back to planning, from: [active, done], to: planned, min_role: manager}
+      - {key: cancel, label: Cancel, from: [planned, active], to: cancelled, min_role: manager}
+
+  - key: task
+    label: Task
+    states:
+      - {key: open, label: Open, category: open, initial: true, color: gray}
+      - {key: in_progress, label: In Progress, category: in_progress, color: blue}
+      - {key: done, label: Done, category: closed, color: green}
+      - {key: cancelled, label: Cancelled, category: obsolete, color: dark}
+    transitions:
+      - {key: start, label: Start, from: [open], to: in_progress}
+      - {key: finish, label: Finish, from: [in_progress, open], to: done}
+      - {key: reopen, label: Reopen, from: [done, cancelled], to: open, comment_required: true}
+      - {key: cancel, label: Cancel, from: [open, in_progress], to: cancelled, min_role: manager, comment_required: true}
+
+  # --- added for the safety and security family --------------------------------------------------------------------
+  # Analysis items (hazards, damage and threat scenarios, SOTIF items, validation records): reviewed and released with
+  # a signature of a second person (four-eyes).
+  - key: analysis
+    label: Analysis item lifecycle
+    states:
+      - {key: draft, label: Draft, category: draft, initial: true, color: gray}
+      - {key: in_review, label: In Review, category: review, frozen: true, color: yellow}
+      - {key: approved, label: Approved, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: submit, label: Submit for review, from: [draft], to: in_review}
+      - {key: rework, label: Back to draft, from: [in_review], to: draft, comment_required: true}
+      - key: approve
+        label: Approve
+        from: [in_review]
+        to: approved
+        approval: {roles: [reviewer], count: 1, signature: true, allow_self_approval: false, reject_to: draft}
+      - {key: make_obsolete, label: Make obsolete, from: [approved], to: obsolete, min_role: reviewer, comment_required: true}
+
+  # Plans, concepts, reports and cases: two independent approvals with signature; released only when everything the
+  # document contains is released. Independence beyond four-eyes (confirmation measures) is not modelled.
+  - key: assessed_document
+    label: Assessed document (two approvals)
+    states:
+      - {key: in_work, label: In Work, category: draft, initial: true, color: gray}
+      - {key: frozen, label: Frozen, category: review, frozen: true, color: yellow}
+      - {key: released, label: Released, category: released, frozen: true, released: true, color: green}
+      - {key: obsolete, label: Obsolete, category: obsolete, frozen: true, color: dark}
+    transitions:
+      - {key: freeze, label: Freeze for review, from: [in_work], to: frozen}
+      - {key: unfreeze, label: Back to work, from: [frozen], to: in_work}
+      - key: release
+        label: Release
+        from: [frozen]
+        to: released
+        guards: [contained_items_released]
+        approval: {roles: [reviewer], count: 2, signature: true, allow_self_approval: false, reject_to: in_work}
+      - {key: make_obsolete, label: Make obsolete, from: [released], to: obsolete, min_role: reviewer, comment_required: true}
+
+# German labels. English labels are the keys; the user interface falls back to English for anything not listed.
+translations:
+  de:
+    # --- this template
+    "Functional Safety (ISO 26262, with SOTIF)": "Funktionale Sicherheit (ISO 26262, mit SOTIF)"
+    "Hazard analysis with computed ASIL, safety goals, safety requirements down to hardware and software, safety mechanisms, FMEA, validation and SOTIF scenarios, traceable from hazard to test. Oriented to ISO 26262 and ISO 21448; not a statement of compliance. The ASIL rule reproduces the standard's determination: confirm it against the licensed text.": "Gefährdungsanalyse mit berechnetem ASIL, Sicherheitsziele, Sicherheitsanforderungen bis Hardware und Software, Sicherheitsmechanismen, FMEA, Validierung und SOTIF-Szenarien, rückverfolgbar von der Gefährdung bis zum Test. An ISO 26262 und ISO 21448 angelehnt; keine Aussage über Konformität. Die ASIL-Regel bildet die Bestimmung der Norm nach: am lizenzierten Text bestätigen."
+    "A controlled document assembled from items (plan, concept, report or case); released with two approvals.": "Ein gelenktes Dokument, aus Objekten zusammengesetzt (Plan, Konzept, Bericht oder Nachweis); Freigabe mit zwei Genehmigungen."
+    "Item definition": "Item-Definition"
+    "HARA report": "HARA-Bericht"
+    "Functional safety concept": "Funktionales Sicherheitskonzept"
+    "Technical safety concept": "Technisches Sicherheitskonzept"
+    "Safety plan": "Sicherheitsplan"
+    "Safety analysis report": "Sicherheitsanalysebericht"
+    "Validation report": "Validierungsbericht"
+    "Safety case": "Sicherheitsnachweis"
+    "Item": "Item"
+    "The vehicle function or system under analysis; functions, elements and interfaces belong to it.": "Die betrachtete Fahrzeugfunktion oder das betrachtete System; Funktionen, Elemente und Schnittstellen gehören dazu."
+    "Item scope": "Umfang des Items"
+    "Operating modes": "Betriebsmodi"
+    "Assumptions": "Annahmen"
+    "Known limitations": "Bekannte Einschränkungen"
+    "Development kind": "Entwicklungsart"
+    "New development": "Neuentwicklung"
+    "Modification": "Änderung"
+    "Reuse of a proven item": "Wiederverwendung eines bewährten Items"
+    "Safety plan reference": "Referenz auf den Sicherheitsplan"
+    "Hazard": "Gefährdung"
+    "Hazardous event of the hazard analysis and risk assessment, rated by severity, exposure and controllability; the ASIL follows from the rating; mitigated by safety goals.": "Gefährdungsereignis der Gefährdungs- und Risikoanalyse, bewertet nach Schwere, Häufigkeit und Kontrollierbarkeit; der ASIL ergibt sich aus der Bewertung; abgesichert durch Sicherheitsziele."
+    "Malfunction": "Fehlfunktion"
+    "Operational situation": "Betriebssituation"
+    "Hazardous event": "Gefährdungsereignis"
+    "Severity S (0-3)": "Schwere S (0-3)"
+    "Exposure E (0-4)": "Häufigkeit E (0-4)"
+    "Controllability C (0-3)": "Kontrollierbarkeit C (0-3)"
+    "Harm class 0 to 3: 0 no harm, 3 risk to life; define the classes in the project's safety plan": "Schadensklasse 0 bis 3: 0 kein Schaden, 3 Lebensgefahr; die Klassen im Sicherheitsplan des Projekts definieren"
+    "Exposure class 0 to 4: how likely the situation is, 0 negligible, 4 very frequent": "Expositionsklasse 0 bis 4: wie wahrscheinlich die Situation ist, 0 vernachlässigbar, 4 sehr häufig"
+    "Controllability class 0 to 3: 0 most drivers handle it, 3 most drivers could not avoid it": "Kontrollierbarkeitsklasse 0 bis 3: 0 die meisten Fahrer beherrschen es, 3 die meisten Fahrer könnten es nicht vermeiden"
+    "Bands of the determination rule: confirm against the licensed text.": "Bänder der Bestimmungsregel: am lizenzierten Text bestätigen."
+    "Example bands; calibrate before use.": "Beispiel-Bänder; vor der Nutzung kalibrieren."
+    "Rationale for S": "Begründung für S"
+    "Rationale for E": "Begründung für E"
+    "Rationale for C": "Begründung für C"
+    "ASIL score": "ASIL-Punktzahl"
+    "Sum of S, E and C, 0 when a class is 0; the bands below map it to QM or ASIL A to D. Reproduces the standard's determination rule: confirm against the licensed text": "Summe aus S, E und C, 0 wenn eine Klasse 0 ist; die Bänder darunter bilden sie auf QM oder ASIL A bis D ab. Bildet die Bestimmungsregel der Norm nach: am lizenzierten Text bestätigen"
+    "ASIL": "ASIL"
+    "QM": "QM"
+    "ASIL A": "ASIL A"
+    "ASIL B": "ASIL B"
+    "ASIL C": "ASIL C"
+    "ASIL D": "ASIL D"
+    "External ID": "Externe ID"
+    "ID in the safety analysis tool (e.g. medini analyze)": "ID im Sicherheitsanalyse-Werkzeug (z. B. medini analyze)"
+    "Safety Goal": "Sicherheitsziel"
+    "Top-level safety requirement derived from hazardous events; carries the ASIL, the safe state and the fault tolerant time interval.": "Sicherheitsanforderung der obersten Ebene, aus Gefährdungsereignissen abgeleitet; trägt den ASIL, den sicheren Zustand und die fehlertolerante Zeitspanne."
+    "Safe state": "Sicherer Zustand"
+    "FTTI": "FTTI"
+    "Fault tolerant time interval, e.g. 100 ms": "Fehlertolerante Zeitspanne, z. B. 100 ms"
+    "Validation criteria": "Validierungskriterien"
+    "Rationale": "Begründung"
+    "Functional Safety Requirement": "Funktionale Sicherheitsanforderung"
+    "Requirement of the functional safety concept, derived from a safety goal.": "Anforderung des funktionalen Sicherheitskonzepts, aus einem Sicherheitsziel abgeleitet."
+    "Verification method": "Verifikationsmethode"
+    "Review": "Prüfung"
+    "ASIL of the original requirement": "ASIL der ursprünglichen Anforderung"
+    "Set when the requirement is part of an ASIL decomposition: the ASIL it was decomposed from": "Gesetzt, wenn die Anforderung Teil einer ASIL-Dekomposition ist: der ASIL, aus dem sie zerlegt wurde"
+    "Not decomposed": "Nicht dekomponiert"
+    "ASIL of the decomposition partner": "ASIL des Dekompositionspartners"
+    "Independence argument": "Unabhängigkeitsargument"
+    "Why the decomposed requirements are independent; checked by the organisation, not by the tool": "Warum die zerlegten Anforderungen unabhängig sind; wird von der Organisation geprüft, nicht vom Werkzeug"
+    "Technical Safety Requirement": "Technische Sicherheitsanforderung"
+    "Requirement of the technical safety concept, derived from a functional safety requirement.": "Anforderung des technischen Sicherheitskonzepts, aus einer funktionalen Sicherheitsanforderung abgeleitet."
+    "Fault reaction": "Fehlerreaktion"
+    "Diagnostic coverage target": "Zielwert der Diagnoseabdeckung"
+    "Not required": "Nicht gefordert"
+    "Hardware Safety Requirement": "Hardware-Sicherheitsanforderung"
+    "Safety requirement allocated to hardware, derived from a technical safety requirement.": "Sicherheitsanforderung für Hardware, aus einer technischen Sicherheitsanforderung abgeleitet."
+    "Single-point fault metric target (%)": "Zielwert Einzelfehlermetrik (%)"
+    "Latent fault metric target (%)": "Zielwert Latente-Fehler-Metrik (%)"
+    "Probabilistic metric target (1/h)": "Zielwert probabilistische Metrik (1/h)"
+    "Software Safety Requirement": "Software-Sicherheitsanforderung"
+    "Safety requirement allocated to software, derived from a technical safety requirement.": "Sicherheitsanforderung für Software, aus einer technischen Sicherheitsanforderung abgeleitet."
+    "Freedom from interference required": "Rückwirkungsfreiheit erforderlich"
+    "Safety Mechanism": "Sicherheitsmechanismus"
+    "A measure that detects, reacts to or avoids a fault, with its diagnostic coverage and reaction time.": "Eine Maßnahme, die einen Fehler erkennt, darauf reagiert oder ihn vermeidet, mit Diagnoseabdeckung und Reaktionszeit."
+    "Mechanism kind": "Mechanismusart"
+    "Detection": "Erkennung"
+    "Reaction": "Reaktion"
+    "Avoidance": "Vermeidung"
+    "Degradation": "Degradierung"
+    "Diagnostic coverage": "Diagnoseabdeckung"
+    "Reaction time [ms]": "Reaktionszeit [ms]"
+    "System Requirement": "Systemanforderung"
+    "What the system must do or be — solution-neutral and verifiable.": "Was das System leisten oder sein muss — lösungsneutral und prüfbar."
+    "Must": "Muss"
+    "Should": "Soll"
+    "Could": "Kann"
+    "Wont": "Nicht vorgesehen"
+    "Functional": "Funktional"
+    "Performance": "Leistung"
+    "Environmental": "Umwelt"
+    "Safety": "Sicherheit"
+    "Security": "Security"
+    "Constraint": "Randbedingung"
+    "Demonstration": "Demonstration"
+    "Safety relevant": "Sicherheitsrelevant"
+    "Automotive Safety Integrity Level (ISO 26262), inherited from the safety goal": "Automotive Safety Integrity Level (ISO 26262), vom Sicherheitsziel geerbt"
+    "Safety Validation": "Sicherheitsvalidierung"
+    "Record that a safety goal is valid and achieved at the level of the item, with criteria and result.": "Nachweis, dass ein Sicherheitsziel auf Ebene des Items gültig und erreicht ist, mit Kriterien und Ergebnis."
+    "Validation kind": "Validierungsart"
+    "Test on the system": "Test am System"
+    "Simulation": "Simulation"
+    "Acceptance criteria": "Abnahmekriterien"
+    "Result": "Ergebnis"
+    "Passed": "Bestanden"
+    "Failed": "Nicht bestanden"
+    "Partly passed": "Teilweise bestanden"
+    "Report reference": "Berichtsreferenz"
+    "Triggering Condition": "Auslösende Bedingung"
+    "A condition that can trigger a hazardous behaviour of a functional insufficiency (SOTIF).": "Eine Bedingung, die bei einer funktionalen Unzulänglichkeit ein gefährliches Verhalten auslösen kann (SOTIF)."
+    "Condition": "Bedingung"
+    "Condition kind": "Art der Bedingung"
+    "Environment": "Umgebung"
+    "User behaviour": "Nutzerverhalten"
+    "System state": "Systemzustand"
+    "Functional Insufficiency": "Funktionale Unzulänglichkeit"
+    "A limitation of the intended function or its sensors that can lead to a hazard without a fault (SOTIF).": "Eine Einschränkung der beabsichtigten Funktion oder ihrer Sensorik, die ohne Fehler zu einer Gefährdung führen kann (SOTIF)."
+    "Insufficiency kind": "Art der Unzulänglichkeit"
+    "Perception": "Wahrnehmung"
+    "Actuation": "Aktuierung"
+    "Known": "Bekannt"
+    "SOTIF Scenario": "SOTIF-Szenario"
+    "A scenario classified as known or unknown, safe or unsafe, with its acceptance criterion and validation target.": "Ein Szenario, als bekannt oder unbekannt und sicher oder unsicher eingeordnet, mit Abnahmekriterium und Validierungsziel."
+    "Scenario area": "Szenariobereich"
+    "Known and safe": "Bekannt und sicher"
+    "Known and unsafe": "Bekannt und unsicher"
+    "Unknown and unsafe": "Unbekannt und unsicher"
+    "Unknown and safe": "Unbekannt und sicher"
+    "Acceptance criterion": "Abnahmekriterium"
+    "Validation target": "Validierungsziel"
+    "Risk": "Risiko"
+    "Hazard or failure mode rated by severity, occurrence and detection (FMEA); mitigated by requirements and tests.": "Gefährdung oder Fehlerart, bewertet nach Bedeutung, Auftreten und Entdeckung (FMEA); gemindert durch Anforderungen und Tests."
+    "Failure mode / hazard": "Fehlerart / Gefährdung"
+    "Effect": "Auswirkung"
+    "Cause": "Ursache"
+    "Severity (S)": "Bedeutung (B)"
+    "Occurrence (O)": "Auftreten (A)"
+    "Detection (D)": "Entdeckung (E)"
+    "1 = no effect ... 10 = hazardous without warning": "1 = keine Auswirkung … 10 = gefährlich ohne Vorwarnung"
+    "1 = remote ... 10 = very high": "1 = unwahrscheinlich … 10 = sehr hoch"
+    "1 = certain detection ... 10 = undetectable": "1 = sichere Entdeckung … 10 = nicht entdeckbar"
+    "Risk priority number (RPN)": "Risikoprioritätszahl (RPZ)"
+    "Risk level": "Risikostufe"
+    "Mitigation": "Maßnahme"
+    "Severity after mitigation": "Bedeutung nach Maßnahmen"
+    "Occurrence after mitigation": "Auftreten nach Maßnahmen"
+    "Detection after mitigation": "Entdeckung nach Maßnahmen"
+    "Residual RPN": "Rest-RPZ"
+    "Residual risk level": "Restrisikostufe"
+    "Analysis kind": "Analyseart"
+    "FMEA": "FMEA"
+    "FMEDA": "FMEDA"
+    "FTA": "FTA"
+    "DFA": "DFA"
+    "Can violate a safety goal": "Kann ein Sicherheitsziel verletzen"
+    "ASIL allocated": "Zugeordneter ASIL"
+    "Safety related": "Sicherheitsbezogen"
+    "Safety level": "Sicherheitsebene"
+    "Technical": "Technisch"
+    "belongs to item": "gehört zu Item"
+    "has part": "hat Teil"
+    "The item a function, element or interface is part of.": "Das Item, zu dem eine Funktion, ein Element oder eine Schnittstelle gehört."
+    "Ordered hierarchy — document outline and system decomposition (with quantity).": "Geordnete Hierarchie — Dokumentgliederung und Systemzerlegung (mit Menge)."
+    "validates": "validiert"
+    "validated by": "validiert durch"
+    "A validation record shows that a safety goal is achieved.": "Ein Validierungsnachweis zeigt, dass ein Sicherheitsziel erreicht ist."
+    "decomposed with": "dekomponiert mit"
+    "Requirements that share an ASIL decomposition; the independence argument is kept on the requirements.": "Anforderungen, die eine ASIL-Dekomposition teilen; das Unabhängigkeitsargument steht an den Anforderungen."
+    "Original ASIL": "Ursprünglicher ASIL"
+    "triggers": "löst aus"
+    "triggered by": "ausgelöst durch"
+    "A triggering condition can make a functional insufficiency effective.": "Eine auslösende Bedingung kann eine funktionale Unzulänglichkeit wirksam machen."
+    "leads to hazard": "führt zu Gefährdung"
+    "caused by insufficiency": "verursacht durch Unzulänglichkeit"
+    "A functional insufficiency can lead to a hazardous event.": "Eine funktionale Unzulänglichkeit kann zu einem Gefährdungsereignis führen."
+    "occurs in": "tritt auf in"
+    "has triggering condition": "hat auslösende Bedingung"
+    "The scenario in which a triggering condition occurs.": "Das Szenario, in dem eine auslösende Bedingung auftritt."
+    "Analysis item lifecycle": "Lebenszyklus Analyseobjekt"
+    "Assessed document (two approvals)": "Beurteiltes Dokument (zwei Genehmigungen)"
+    # --- backbone (same in every template of the family)
+    "Heading": "Überschrift"
+    "Chapter heading inside a specification.": "Kapitelüberschrift in einer Spezifikation."
+    "Function": "Funktion"
+    "What the system does, independent of the solution (RFLP \"F\").": "Was das System tut, unabhängig von der Lösung (RFLP „F“)."
+    "Interface": "Schnittstelle"
+    "Mechanical, electrical, data or software interface between elements.": "Mechanische, elektrische, Daten- oder Softwareschnittstelle zwischen Elementen."
+    "Interface kind": "Schnittstellenart"
+    "Mechanical": "Mechanisch"
+    "Electrical": "Elektrisch"
+    "Data": "Daten"
+    "Software": "Software"
+    "Fluid": "Fluid"
+    "Thermal": "Thermisch"
+    "Standardized": "Standardisiert"
+    "Architecture Diagram": "Architekturdiagramm"
+    "A view of the architecture: elements, functions, interfaces and requirements of this project, placed on a canvas. The elements stay items of the project — a diagram shows them, it does not own them, and a relationship drawn here is a real link.": "Eine Sicht auf die Architektur: Elemente, Funktionen, Schnittstellen und Anforderungen dieses Projekts, auf einer Zeichenfläche angeordnet. Die Elemente bleiben Objekte des Projekts — ein Diagramm zeigt sie, es besitzt sie nicht, und eine hier gezeichnete Beziehung ist ein echter Link."
+    "Viewpoint": "Sichtweise"
+    "System context": "Systemkontext"
+    "Decomposition": "Zerlegung"
+    "Internal structure and interfaces": "Interne Struktur und Schnittstellen"
+    "Requirements allocation": "Anforderungszuordnung"
+    "Physical/deployment": "Physisch/Deployment"
+    "Free": "Frei"
+    "What the diagram is for. It suggests the element and relationship types, it does not restrict them.": "Wofür das Diagramm dient. Es schlägt Element- und Beziehungstypen vor, schränkt sie aber nicht ein."
+    "Diagram": "Diagramm"
+    "Nodes and edges with their places on the canvas": "Knoten und Kanten mit ihrer Position auf der Zeichenfläche"
+    "Test Run": "Testlauf"
+    "Execution of a set of test cases against a build, variant or baseline.": "Ausführung einer Menge von Testfällen gegen einen Build, eine Variante oder eine Baseline."
+    "Build / sample": "Build / Muster"
+    "Variant": "Variante"
+    "Key of the variant under test": "Schlüssel der getesteten Variante"
+    "Planned date": "Geplanter Termin"
+    "Run kind": "Art des Laufs"
+    "Manual": "Manuell"
+    "Automated": "Automatisiert"
+    "Regression": "Regression"
+    "Smoke": "Smoke-Test"
+    "Acceptance": "Abnahme"
+    "Parameters": "Parameter"
+    "Key/value pairs of this run, e.g. OS = Linux": "Schlüssel/Wert-Paare dieses Laufs, z. B. OS = Linux"
+    "Test Run Template": "Testlauf-Vorlage"
+    "Properties and selection rule for new test runs.": "Eigenschaften und Auswahlregel für neue Testläufe."
+    "Specification": "Spezifikation"
+    "Key of the specification whose test cases are selected": "Schlüssel der Spezifikation, deren Testfälle ausgewählt werden"
+    "Specification baseline": "Baseline der Spezifikation"
+    "Optional: freeze on this baseline (its id)": "Optional: auf diese Baseline einfrieren (ihre ID)"
+    "Selection query": "Auswahlabfrage"
+    "Query language, e.g. type:test_case state:ready": "Abfragesprache, z. B. type:test_case state:ready"
+    "Problem Report": "Problemmeldung"
+    "Observed problem or deviation (CMII problem report).": "Beobachtetes Problem oder Abweichung (CMII-Problemmeldung)."
+    "Severity": "Schweregrad"
+    "Minor": "Klein"
+    "Major": "Groß"
+    "Critical": "Kritisch"
+    "Found in": "Gefunden in"
+    "Estimate": "Schätzung"
+    "Effort in hours or story points, as agreed in the project": "Aufwand in Stunden oder Story Points, wie im Projekt vereinbart"
+    "Change Request": "Änderungsantrag"
+    "Proposed change with impact analysis and decision (ECR).": "Vorgeschlagene Änderung mit Auswirkungsanalyse und Entscheidung (ECR)."
+    "Reason": "Grund"
+    "Customer request": "Kundenwunsch"
+    "Defect": "Fehler"
+    "Improvement": "Verbesserung"
+    "Cost reduction": "Kostensenkung"
+    "Regulatory": "Regulatorisch"
+    "Obsolescence": "Obsoleszenz"
+    "Priority": "Priorität"
+    "Low": "Niedrig"
+    "Medium": "Mittel"
+    "High": "Hoch"
+    "Impact analysis": "Auswirkungsanalyse"
+    "Decision": "Entscheidung"
+    "Change Order": "Änderungsauftrag"
+    "Authorised implementation of a change; releases the revised items (ECO/ECN).": "Genehmigte Umsetzung einer Änderung; gibt die revisionierten Objekte frei (ECO/ECN)."
+    "Planned release": "Geplantes Release"
+    "Implementation plan": "Umsetzungsplan"
+    "Document": "Dokument"
+    "Controlled file — drawing, CAD model, datasheet, certificate, report.": "Gelenkte Datei — Zeichnung, CAD-Modell, Datenblatt, Zertifikat, Bericht."
+    "Document kind": "Dokumentart"
+    "Drawing": "Zeichnung"
+    "Cad model": "CAD-Modell"
+    "Datasheet": "Datenblatt"
+    "Report": "Bericht"
+    "Certificate": "Zertifikat"
+    "None": "Keine"
+    "Test": "Test"
+    "Other": "Sonstige"
+    "External reference": "Externe Referenz"
+    "ID in PDM/CAD or another system": "ID im PDM/CAD oder einem anderen System"
+    "Classification": "Klassifizierung"
+    "Public": "Öffentlich"
+    "Internal": "Intern"
+    "Confidential": "Vertraulich"
+    "Release": "Release"
+    "A planned release, milestone or iteration with a time frame; requirements, changes and test runs are planned into it.": "Ein geplantes Release, ein Meilenstein oder eine Iteration mit Zeitrahmen; Anforderungen, Änderungen und Testläufe werden darin eingeplant."
+    "Kind": "Art"
+    "Iteration / sprint": "Iteration / Sprint"
+    "Milestone": "Meilenstein"
+    "Start": "Beginn"
+    "Due": "Fällig"
+    "Capacity": "Kapazität"
+    "Available effort in the unit of the estimates": "Verfügbarer Aufwand in der Einheit der Schätzungen"
+    "Goal": "Ziel"
+    "Task": "Aufgabe"
+    "A scheduled piece of work (work package) with dates, progress and dependencies — shown in the timeline.": "Eine terminierte Arbeit (Arbeitspaket) mit Terminen, Fortschritt und Abhängigkeiten — im Zeitplan angezeigt."
+    "Finish": "Ende"
+    "Progress (%)": "Fortschritt (%)"
+    "Effort in hours — used for the resource load and compared with the recorded time": "Aufwand in Stunden — für die Ressourcenauslastung und den Vergleich mit der erfassten Zeit"
+    "System Element": "Systemelement"
+    "Logical or physical building block — product, system, subsystem, module or component.": "Logischer oder physischer Baustein — Produkt, System, Subsystem, Modul oder Komponente."
+    "Level": "Ebene"
+    "Product": "Produkt"
+    "System": "System"
+    "Subsystem": "Subsystem"
+    "Module": "Modul"
+    "Component": "Komponente"
+    "Perspective": "Perspektive"
+    "Logical": "Logisch"
+    "Physical": "Physisch"
+    "Discipline": "Disziplin"
+    "Mechatronic": "Mechatronisch"
+    "Hardware": "Hardware"
+    "Reuse strategy": "Wiederverwendungsstrategie"
+    "New": "Neu"
+    "Modified": "Geändert"
+    "Reused": "Wiederverwendet"
+    "Standard": "Standard"
+    "Purchased": "Zukauf"
+    "Decision per element — develop new, modify, reuse unchanged, standard part or buy.": "Entscheidung je Element — neu entwickeln, ändern, unverändert wiederverwenden, Normteil oder Zukauf."
+    "Part number": "Teilenummer"
+    "Supplier": "Lieferant"
+    "Test Case": "Testfall"
+    "How a requirement or element is verified or validated.": "Wie eine Anforderung oder ein Element verifiziert oder validiert wird."
+    "Test level": "Teststufe"
+    "Unit": "Einheit"
+    "Integration": "Integration"
+    "Validation": "Validierung"
+    "Method": "Methode"
+    "Hil": "HiL"
+    "Analysis": "Analyse"
+    "Inspection": "Inspektion"
+    "Automation ID": "Automatisierungs-ID"
+    "Test name in CI results (e.g. JUnit classname.name)": "Testname in CI-Ergebnissen (z. B. JUnit classname.name)"
+    "Preconditions": "Vorbedingungen"
+    "Test steps": "Testschritte"
+    "Step-by-step actions with expected results; executed one by one in test runs": "Schrittweise Aktionen mit erwarteten Ergebnissen; in Testläufen einzeln ausgeführt"
+    "Steps (free text)": "Schritte (Freitext)"
+    "Expected result": "Erwartetes Ergebnis"
+    "contains": "enthält"
+    "contained in": "enthalten in"
+    "Quantity": "Menge"
+    "Pcs": "Stk."
+    "Set": "Satz"
+    "M": "m"
+    "Kg": "kg"
+    "L": "l"
+    "Find number": "Positionsnummer"
+    "Effective from": "Gültig ab"
+    "Effective until": "Gültig bis"
+    "derives from": "abgeleitet von"
+    "refined by": "verfeinert durch"
+    "A lower-level requirement is derived from a higher-level one.": "Eine Anforderung niedrigerer Ebene ist aus einer höheren abgeleitet."
+    "satisfies": "erfüllt"
+    "allocated to / satisfied by": "zugeordnet zu / erfüllt durch"
+    "Allocation — the element or function satisfies the requirement.": "Zuordnung — das Element oder die Funktion erfüllt die Anforderung."
+    "verifies": "verifiziert"
+    "verified by": "verifiziert durch"
+    "mitigated by": "gemindert durch"
+    "mitigates": "mindert"
+    "A requirement, design element or test that reduces a risk.": "Eine Anforderung, ein Designelement oder ein Test, der ein Risiko mindert."
+    "risk for": "Risiko für"
+    "has risk": "hat Risiko"
+    "The function, element or interface a risk applies to.": "Die Funktion, das Element oder die Schnittstelle, auf die sich ein Risiko bezieht."
+    "planned in": "geplant in"
+    "plans": "plant"
+    "Work planned into a release, milestone or iteration (planning does not change the item, so frozen items can be planned).": "In ein Release, einen Meilenstein oder eine Iteration eingeplante Arbeit (das Einplanen ändert das Objekt nicht, daher können auch eingefrorene Objekte eingeplant werden)."
+    "realizes": "realisiert"
+    "realized by": "realisiert durch"
+    "A logical or physical element realises a function (RFLP).": "Ein logisches oder physisches Element realisiert eine Funktion (RFLP)."
+    "connects": "verbindet"
+    "connected by": "verbunden durch"
+    "documented by": "dokumentiert durch"
+    "documents": "dokumentiert"
+    "affects": "betrifft"
+    "affected by": "betroffen von"
+    "Items that a problem, request or order touches (affected / solution items).": "Objekte, die eine Meldung, ein Antrag oder ein Auftrag berührt (betroffene / Lösungsobjekte)."
+    "Action": "Aktion"
+    "Revise": "Revisionieren"
+    "Add": "Hinzufügen"
+    "Obsolete": "Obsolet"
+    "implements": "setzt um"
+    "implemented by": "umgesetzt durch"
+    "escalates to": "eskaliert zu"
+    "raised from": "entstanden aus"
+    "relates to": "bezieht sich auf"
+    "related to": "bezogen auf"
+    "created from": "erstellt aus"
+    "template of": "Vorlage von"
+    "The template a test run was created from; the runs of one template form its group.": "Die Vorlage, aus der ein Testlauf erstellt wurde; die Läufe einer Vorlage bilden ihre Gruppe."
+    "part of": "Teil von"
+    "Plan hierarchy — an iteration or milestone belongs to a release.": "Planhierarchie — eine Iteration oder ein Meilenstein gehört zu einem Release."
+    "depends on": "hängt ab von"
+    "required for": "Voraussetzung für"
+    "Schedule dependency in the timeline — by default the source starts when the target is finished.": "Terminabhängigkeit im Zeitplan — standardmäßig beginnt die Quelle, wenn das Ziel beendet ist."
+    "Dependency type": "Abhängigkeitstyp"
+    "Finish-to-start": "Ende-Anfang"
+    "Start-to-start": "Anfang-Anfang"
+    "Finish-to-finish": "Ende-Ende"
+    "Start-to-finish": "Anfang-Ende"
+    "Lag (working days)": "Zeitabstand (Arbeitstage)"
+    "Waiting time after the predecessor; negative = lead": "Wartezeit nach dem Vorgänger; negativ = Vorlauf"
+    # workflows
+    "Requirement lifecycle": "Lebenszyklus Anforderung"
+    "Maturity (In Work / Frozen / Released)": "Reifegrad (In Arbeit / Eingefroren / Freigegeben)"
+    "Document release": "Dokumentfreigabe"
+    "Test case lifecycle": "Lebenszyklus Testfall"
+    "Test run lifecycle": "Lebenszyklus Testlauf"
+    "Problem report lifecycle": "Lebenszyklus Problemmeldung"
+    "Change request lifecycle (ECR)": "Lebenszyklus Änderungsantrag (ECR)"
+    "Change order lifecycle (ECO)": "Lebenszyklus Änderungsauftrag (ECO)"
+    "Active / Obsolete": "Aktiv / Obsolet"
+    "Risk lifecycle": "Lebenszyklus Risiko"
+    "Release plan": "Releaseplan"
+    "Draft": "Entwurf"
+    "In Review": "In Prüfung"
+    "Approved": "Freigegeben"
+    "In Work": "In Arbeit"
+    "Frozen": "Eingefroren"
+    "Released": "Freigegeben"
+    "Ready": "Bereit"
+    "Planned": "Geplant"
+    "In Progress": "In Bearbeitung"
+    "Completed": "Abgeschlossen"
+    "Aborted": "Abgebrochen"
+    "Open": "Offen"
+    "In Analysis": "In Analyse"
+    "Resolved": "Gelöst"
+    "Rejected": "Abgelehnt"
+    "Submitted": "Eingereicht"
+    "Closed": "Geschlossen"
+    "In Approval": "In Genehmigung"
+    "Cancelled": "Abgebrochen"
+    "Active": "Aktiv"
+    "Mitigated": "Gemindert"
+    "Accepted": "Akzeptiert"
+    "Done": "Erledigt"
+    "Submit for review": "Zur Prüfung einreichen"
+    "Back to draft": "Zurück zum Entwurf"
+    "Approve": "Freigeben"
+    "Make obsolete": "Obsolet setzen"
+    "Freeze for review": "Zur Prüfung einfrieren"
+    "Back to work": "Zurück in Arbeit"
+    "Mark ready": "Als bereit markieren"
+    "Complete": "Abschließen"
+    "Abort": "Abbrechen"
+    "Start analysis": "Analyse beginnen"
+    "Resolve": "Lösen"
+    "Reject": "Ablehnen"
+    "Reopen": "Wieder öffnen"
+    "Start impact analysis": "Auswirkungsanalyse beginnen"
+    "Approve change": "Änderung genehmigen"
+    "Reject change": "Änderung ablehnen"
+    "Close": "Schließen"
+    "Start implementation": "Umsetzung beginnen"
+    "Submit for approval": "Zur Genehmigung einreichen"
+    "Release change": "Änderung freigeben"
+    "Cancel": "Abbrechen"
+    "Reactivate": "Reaktivieren"
+    "Mark mitigated": "Als gemindert markieren"
+    "Accept residual risk": "Restrisiko akzeptieren"
+    "Back to planning": "Zurück zur Planung"

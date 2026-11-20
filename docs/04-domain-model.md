@@ -34,7 +34,9 @@ Each project holds a copy of a **process template** (see [configuration guide](0
 
 - **Item types** — key, label, key prefix (`SYS` → `SYS-12`), category (requirement, architecture, verification,
   change, document, variability, other), workflow, `change_controlled`, `document`, custom **fields**
-  (string, text, integer, number, boolean, date, enum, multienum, tags, user, url; required, default, pattern).
+  (string, text, integer, number, boolean, date, enum, multienum, tags, user, url; required, default, pattern;
+  computed: formula, classify, or a matrix that looks a rating up in a table of two other enum fields, see
+  [7.2.1](07-configuration-guide.md#721-computed-fields-formula-classify-matrix-scored-options)).
 - **Link types** — label and reverse label, allowed source/target types, `structural` (ordered hierarchy),
   `acyclic`, `suspect_on_target_change`, `editable_on_frozen_source`, link **attributes** (e.g. quantity).
 - **Workflows** — states (category, `initial`, `frozen`, `released`, `implementation_open`) and transitions

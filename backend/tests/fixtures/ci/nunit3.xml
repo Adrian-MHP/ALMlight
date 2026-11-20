@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<test-run id="2" testcasecount="4" result="Failed" total="4" passed="2" failed="1" skipped="1" engine-version="3.16.0">
+  <test-suite type="Assembly" id="0-1" name="sensor.dll" fullname="sensor.dll" result="Failed">
+    <properties>
+      <property name="build" value="2.1.0"/>
+      <property name="environment" value="Rig"/>
+    </properties>
+    <test-suite type="TestFixture" id="0-2" name="Range" fullname="Sensor.Range" classname="Sensor.Range">
+      <test-case id="0-1001" name="FullScale" fullname="Sensor.Range.FullScale" methodname="FullScale" classname="Sensor.Range" result="Passed" duration="0.120"/>
+    </test-suite>
+    <test-suite type="TestFixture" id="0-3" name="Output" fullname="Sensor.Output" classname="Sensor.Output">
+      <test-case id="0-1002" name="Test_TC-2_CurrentLoop" fullname="Sensor.Output.Test_TC-2_CurrentLoop" methodname="Test_TC-2_CurrentLoop" classname="Sensor.Output" result="Failed" duration="0.300">
+        <failure>
+          <message><![CDATA[expected 20.0 mA, got 19.2 mA]]></message>
+          <stack-trace><![CDATA[at Sensor.Output.Test_TC-2_CurrentLoop()]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="0-1003" name="Test_TC-3_Offset" fullname="Sensor.Output.Test_TC-3_Offset" methodname="Test_TC-3_Offset" classname="Sensor.Output" result="Skipped" label="Ignored" duration="0.000">
+        <reason>
+          <message><![CDATA[no rig]]></message>
+        </reason>
+      </test-case>
+      <test-case id="0-1004" name="Unmapped" fullname="Sensor.Other.Unmapped" methodname="Unmapped" classname="Sensor.Other" result="Passed" duration="0.001"/>
+    </test-suite>
+  </test-suite>
+</test-run>

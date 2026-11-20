@@ -38,8 +38,13 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 HIDEABLE_PAGES = frozenset({
     "activity", "documents", "structure", "architecture", "traceability", "code", "evidence", "chains", "shelf",
     "changes", "verification", "risks", "variants", "baselines", "connectors", "plans", "timeline", "boards",
-    "timesheet", "reports",
+    "timesheet", "reports", "matrices",
 })
+
+# Rating matrices (computed enum fields): bounded so one save stays cheap.
+MAX_MATRIX_OPTIONS = 20
+MAX_MATRIX_CELLS = 400
+TemplateCategory = Literal["general", "safety_security"]
 
 
 class _Strict(BaseModel):
@@ -50,6 +55,8 @@ class EnumOption(_Strict):
     key: str
     label: str
     color: str | None = None
+    # the score of this option; a formula that reads the enum field computes with it (see docs/07 7.2.1)
+    value: float | None = Field(default=None, allow_inf_nan=False)
 
 
 def formula_names(expr: str) -> set[str]:
@@ -111,6 +118,16 @@ class ClassifyDef(_Strict):
     bands: list[tuple[float, str]]
 
 
+class MatrixDef(_Strict):
+    """Derive an enum value from two enum fields of the same type: ``table[row option][column option]``."""
+
+    rows: str
+    cols: str
+    table: dict[str, dict[str, str]]
+    # heat map only: the matrix field of the same type that shows the state after treatment
+    after: str | None = None
+
+
 class FieldDef(_Strict):
     key: str = Field(pattern=KEY_RE)
     label: str
@@ -124,10 +141,11 @@ class FieldDef(_Strict):
     max: float | None = None
     formula: str | None = Field(default=None, description="Computed: arithmetic over other fields")
     classify: ClassifyDef | None = Field(default=None, description="Computed: enum value from a number's bands")
+    matrix: MatrixDef | None = Field(default=None, description="Computed: enum value from two enum fields (a table)")
 
     @property
     def computed(self) -> bool:
-        return bool(self.formula or self.classify)
+        return bool(self.formula or self.classify or self.matrix)
 
     @field_validator("options", mode="before")
     @classmethod
@@ -139,6 +157,8 @@ class FieldDef(_Strict):
 
     @model_validator(mode="after")
     def _check(self) -> FieldDef:
+        if self.matrix and (self.formula or self.classify):
+            raise ValueError(f"field '{self.key}': a matrix cannot be combined with a formula or a classification")
         if self.type in ("enum", "multienum") and not self.options:
             raise ValueError(f"field '{self.key}' of type {self.type} needs options")
         if self.pattern:
@@ -153,7 +173,24 @@ class FieldDef(_Strict):
             unknown = {v for _, v in self.classify.bands} - self.option_keys()
             if unknown:
                 raise ValueError(f"field '{self.key}': classify bands use unknown options {sorted(unknown)}")
+        if self.matrix:
+            self._check_matrix(self.matrix)
         return self
+
+    def _check_matrix(self, m: MatrixDef) -> None:
+        if self.type != "enum":
+            raise ValueError(f"matrix field '{self.key}' must be an enum")
+        if m.rows == m.cols:
+            raise ValueError(f"matrix field '{self.key}': rows and cols must be two different fields")
+        if not m.table or any(not cells for cells in m.table.values()):
+            raise ValueError(f"matrix field '{self.key}': the table is empty")
+        cells = sum(len(c) for c in m.table.values())
+        if cells > MAX_MATRIX_CELLS:
+            raise ValueError(f"matrix field '{self.key}': the table has {cells} cells (at most {MAX_MATRIX_CELLS})")
+        unknown = sorted({v for c in m.table.values() for v in c.values()} - self.option_keys())
+        if unknown:
+            raise ValueError(f"matrix field '{self.key}': the table uses results that are not options of the field: "
+                             f"{unknown}")
 
     def option_keys(self) -> set[str]:
         return {o.key for o in self.options}
@@ -254,11 +291,69 @@ class ItemTypeDef(_Strict):
         if len(keys) != len(set(keys)):
             raise ValueError(f"item type '{self.key}' has duplicate fields")
         for f in self.fields:
-            refs = formula_names(f.formula) if f.formula else ({f.classify.field} if f.classify else set())
+            if f.formula:
+                refs = formula_names(f.formula)
+            elif f.classify:
+                refs = {f.classify.field}
+            else:
+                refs = {f.matrix.rows, f.matrix.cols} if f.matrix else set()
             missing = refs - set(keys)
             if missing:
                 raise ValueError(f"item type '{self.key}': field '{f.key}' refers to unknown fields {sorted(missing)}")
+        for f in self.fields:
+            if f.formula:
+                self._check_scored(f)
+            if f.matrix:
+                self._check_matrix_axes(f, f.matrix)
         return self
+
+    def _check_scored(self, f: FieldDef) -> None:
+        """A formula may read an enum field only when every option carries a score."""
+        for name in sorted(formula_names(f.formula or "")):
+            src = self.field(name)
+            if src is not None and src.type == "enum":
+                unscored = [o.key for o in src.options if o.value is None]
+                if unscored:
+                    raise ValueError(f"item type '{self.key}': formula of '{f.key}' reads the enum '{name}', but "
+                                     f"these options have no score (value): {unscored}")
+
+    def _check_matrix_axes(self, f: FieldDef, m: MatrixDef) -> None:
+        where = f"item type '{self.key}': matrix field '{f.key}'"
+        order = [x.key for x in self.fields]
+        axes: dict[str, FieldDef] = {}
+        for role, ref in (("rows", m.rows), ("cols", m.cols)):
+            axis = self.field(ref)
+            if axis is None:
+                continue  # reported as unknown field above
+            if axis.key == f.key:
+                raise ValueError(f"{where}: {role} cannot be the field itself")
+            if axis.type != "enum":
+                raise ValueError(f"{where}: {role} '{ref}' must be an enum field (turn a number into an enum with "
+                                 f"classify first)")
+            if len(axis.options) > MAX_MATRIX_OPTIONS:
+                raise ValueError(f"{where}: {role} '{ref}' has {len(axis.options)} options "
+                                 f"(at most {MAX_MATRIX_OPTIONS})")
+            if axis.computed and order.index(axis.key) > order.index(f.key):
+                raise ValueError(f"{where}: {role} '{ref}' is computed and must be defined before the matrix field "
+                                 "(computed fields are evaluated in definition order)")
+            axes[role] = axis
+        if len(axes) == 2:
+            missing = [(r.key, c.key) for r in axes["rows"].options for c in axes["cols"].options
+                       if c.key not in m.table.get(r.key, {})]
+            bad_rows = sorted(set(m.table) - axes["rows"].option_keys())
+            bad_cols = sorted({c for cells in m.table.values() for c in cells} - axes["cols"].option_keys())
+            if bad_rows:
+                raise ValueError(f"{where}: the table has rows that are not options of '{m.rows}': {bad_rows}")
+            if bad_cols:
+                raise ValueError(f"{where}: the table has columns that are not options of '{m.cols}': {bad_cols}")
+            if missing:
+                shown = ", ".join(f"{r} / {c}" for r, c in missing[:5])
+                more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+                raise ValueError(f"{where}: the table is incomplete, missing cells: {shown}{more}")
+        if m.after is not None:
+            other = self.field(m.after)
+            if other is None or other.key == f.key or other.matrix is None:
+                raise ValueError(f"{where}: after '{m.after}' must be another matrix field of the same item type")
 
     def field(self, key: str) -> FieldDef | None:
         return next((f for f in self.fields if f.key == key), None)
@@ -367,6 +462,16 @@ class ProjectTemplate(_Strict):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     # project pages left out of the navigation (HIDEABLE_PAGES); empty = every page is offered
     hidden_pages: list[str] = Field(default_factory=list)
+    # how the template is grouped in the project picker, and which standards it is oriented to (free labels)
+    category: TemplateCategory = "general"
+    standards: list[str] = Field(default_factory=list)
+
+    @field_validator("standards")
+    @classmethod
+    def _check_standards(cls, labels: list[str]) -> list[str]:
+        if len(labels) > 8 or any(not 0 < len(x) <= 60 for x in labels):
+            raise ValueError("standards: at most 8 labels of 1 to 60 characters")
+        return labels
 
     @field_validator("hidden_pages")
     @classmethod

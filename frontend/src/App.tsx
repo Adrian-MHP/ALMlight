@@ -29,6 +29,7 @@ import { ReportsPage } from "./pages/project/reports/ReportsPage";
 import { ReportView } from "./pages/project/reports/ReportView";
 import { SettingsPage } from "./pages/project/SettingsPage";
 import { RisksPage } from "./pages/project/RisksPage";
+import { RatingMatricesPage } from "./pages/project/RatingMatricesPage";
 import { PlansPage } from "./pages/project/PlansPage";
 import { BoardsPage } from "./pages/project/BoardsPage";
 import { TimelinePage } from "./pages/project/TimelinePage";
@@ -77,6 +78,7 @@ export const router = createBrowserRouter([
           { path: "activity", element: <ActivityPage /> },
           { path: "settings", element: <SettingsPage /> },
           { path: "risks", element: <RisksPage /> },
+          { path: "matrices", element: <RatingMatricesPage /> },
           { path: "plans", element: <PlansPage /> },
           { path: "boards", element: <BoardsPage /> },
           { path: "timeline", element: <TimelinePage /> },

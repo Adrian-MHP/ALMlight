@@ -20,6 +20,7 @@ from almlight.core.db import utcnow
 from almlight.core.errors import DomainError, Forbidden, NotFound, ValidationFailed
 from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
+from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
@@ -366,8 +367,8 @@ def export_xlsx(db: Session, project: Project, report: Report) -> bytes:
     wb = Workbook()
     summary = wb.active
     summary.title = "Report"
-    summary.append([report.title])
-    summary.append([f"Project {project.key} — generated {utcnow():%Y-%m-%d %H:%M} UTC"])
+    summary.append([escape_cell(report.title)])
+    summary.append([escape_cell(f"Project {project.key} — generated {utcnow():%Y-%m-%d %H:%M} UTC")])
     summary.append([])
     used_titles: set[str] = {"Report"}
     for raw in report.widgets:
@@ -379,10 +380,11 @@ def export_xlsx(db: Session, project: Project, report: Report) -> bytes:
             name, n = f"{title[:25]} {n}", n + 1
         used_titles.add(name)
         if not data.get("ok"):
-            summary.append([w.title or w.type, "error", data.get("error")])
+            summary.append([escape_cell(w.title or w.type), "error", escape_cell(data.get("error"))])
             continue
         if w.type == "kpi":
-            summary.append([w.title or "KPI", data["value"], data.get("unit", "")])
+            summary.append([escape_cell(w.title or "KPI"), escape_cell(data["value"]),
+                            escape_cell(data.get("unit", ""))])
             continue
         if w.type == "markdown":
             continue
@@ -399,9 +401,10 @@ def _sheet_name(name: str) -> str:
 
 
 def _cell(v: Any) -> Any:
+    """A table cell for the workbook: lists joined, text never a formula (escape_cell)."""
     if isinstance(v, (list, dict)):
-        return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
-    return v
+        v = ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+    return escape_cell(v)
 
 
 def _rows_for_sheet(w: Widget, d: dict[str, Any]) -> list[list[Any]]:
@@ -422,6 +425,6 @@ def _rows_for_sheet(w: Widget, d: dict[str, Any]) -> list[list[Any]]:
                 *[[r["key"], *["x" if (r["id"], c["id"]) in cells else "" for c in cols]] for r in d["rows"]]]
     rows = d.get("rows") or d.get("variants") or d.get("gaps") or []
     if not rows:
-        return [[k, _cell(v)] for k, v in d.items() if k != "ok"]
+        return [[k, v] for k, v in d.items() if k != "ok"]
     keys = list(rows[0].keys())
     return [keys, *[[r.get(k) for k in keys] for r in rows]]

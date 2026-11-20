@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any
 
@@ -183,9 +184,10 @@ def import_junit(project_key: str, file: UploadFile = File(...), title: str | No
     project = get_project(db, project_key, user, "contributor")
     content = file.file.read(MAX_JUNIT + 1)
     if len(content) > MAX_JUNIT:
-        raise ValidationFailed("JUnit file too large")
+        raise ValidationFailed("JUnit file too large", {"reason": "file_too_large"})
     result = service.import_junit(db, project, user, content, title=title, environment=environment, build=build,
-                                  variant=variant)
+                                  variant=variant, source={"file": (file.filename or "")[:200],
+                                                           "sha256": hashlib.sha256(content).hexdigest()})
     db.commit()
     return {"run": result["run"].key, "state": result["run"].state, "matched": result["matched"],
             "unmatched": result["unmatched"], "summary": result["summary"],
@@ -250,3 +252,11 @@ def maturity(project_key: str, type: str | None = None, variant: str | None = No
              user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user)
     return service.maturity(db, project, type, variant)
+
+
+# Sub-routers (kept in their own files so they can be built independently); included last so the literal paths above
+# keep their order.
+from almlight.modules.verification import router_ci, router_exchange  # noqa: E402
+
+router.include_router(router_exchange.router)
+router.include_router(router_ci.router)

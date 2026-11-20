@@ -18,6 +18,7 @@ from almlight.core.db import get_db
 from almlight.core.deps import current_user
 from almlight.core.errors import ValidationFailed
 from almlight.modules.identity.models import User
+from almlight.modules.io.xlsx_safe import escape_cell, escape_formula
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
@@ -123,7 +124,8 @@ def bom_export(project_key: str, item_key: str, fmt: str, effective: str | None 
     rows = bom_rows(db, project, root, _parse_date(effective))
     header = ["level", "find_number", "key", "title", "type_label", "version", "state", "quantity", "unit",
               "total_quantity", "part_number", "supplier", "effective_from", "effective_to", "project", "path"]
-    data = [[r.get(h) if r.get(h) is not None else "" for h in header] for r in rows]
+    escape = escape_formula if fmt == "csv" else escape_cell  # only an Excel cell has a length limit
+    data = [[escape(r.get(h)) if r.get(h) is not None else "" for h in header] for r in rows]
     name = f"{root.key}-BOM{'-' + effective if effective else ''}"
     if fmt == "csv":
         buf = io.StringIO()

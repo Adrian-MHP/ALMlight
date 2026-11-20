@@ -24,18 +24,36 @@ export function FieldsForm({ defs, values, onChange }: {
   return (
     <>
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-        {narrow.map((f) => <FieldInput key={f.key} def={f} value={shown[f.key]} onChange={(v) => onChange(f.key, v)} users={users} />)}
+        {narrow.map((f) => <FieldInput key={f.key} def={f} value={shown[f.key]} onChange={(v) => onChange(f.key, v)} users={users} defs={defs} shown={shown} />)}
       </SimpleGrid>
-      {wide.map((f) => <FieldInput key={f.key} def={f} value={shown[f.key]} onChange={(v) => onChange(f.key, v)} users={users} />)}
+      {wide.map((f) => <FieldInput key={f.key} def={f} value={shown[f.key]} onChange={(v) => onChange(f.key, v)} users={users} defs={defs} shown={shown} />)}
       {steps.map((f) => <StepsEditor key={f.key} label={f.label} value={values[f.key] as TestStep[]} onChange={(v) => onChange(f.key, v)} />)}
     </>
   );
 }
 
-function FieldInput({ def, value, onChange, users }: {
+function FieldInput({ def, value, onChange, users, defs, shown }: {
   def: FieldDef; value: unknown; onChange: (v: unknown) => void; users: { id: string; display_name: string }[];
+  defs: FieldDef[]; shown: Record<string, unknown>;
 }) {
   const common = { label: def.label, description: def.help ?? undefined, required: def.required, "data-testid": `field-${def.key}` };
+  if (def.matrix) {
+    // a rating from a table: the result as a coloured badge, and which inputs are still missing
+    const labelOf = (k: string) => defs.find((d) => d.key === k)?.label ?? k;
+    const missing = [def.matrix.rows, def.matrix.cols].filter((k) => shown[k] === undefined || shown[k] === null || shown[k] === "");
+    const option = def.options.find((o) => o.key === value);
+    return (
+      <Input.Wrapper label={def.label} data-testid={`field-${def.key}`}
+        description={missing.length ? tx("Needs: {fields}", { fields: missing.map(labelOf).join(", ") })
+          : tx("Calculated from {rows} x {cols}", { rows: labelOf(def.matrix.rows), cols: labelOf(def.matrix.cols) })}>
+        <Group gap={6} mt={6} wrap="nowrap">
+          {option ? <Badge color={option.color ?? "gray"} variant="light" size="lg" data-testid={`calc-${def.key}`}>{option.label}</Badge>
+            : <Text size="sm" c="dimmed" data-testid={`calc-${def.key}`}>–</Text>}
+          <Badge size="xs" variant="light" color="gray">{tx("calc")}</Badge>
+        </Group>
+      </Input.Wrapper>
+    );
+  }
   if (def.formula || def.classify) {
     const shown = def.type === "enum" ? def.options.find((o) => o.key === value)?.label ?? (value as string) : value;
     return (

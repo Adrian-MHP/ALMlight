@@ -17,7 +17,7 @@ notifications and e-mail digests, the document view, and Word/PDF exports. Dates
 
 | Part | Source of the texts | Where the translation happens |
 |---|---|---|
-| Interface texts (≈ 1,440) | English texts in the code are the keys of `frontend/src/locales/de.ts` | In the browser (`tx()`) |
+| Interface texts (≈ 2,040) | English texts in the code are the keys of `frontend/src/locales/de.ts` | In the browser (`tx()`) |
 | Model labels | `translations` in the information model (template or project configuration) | In the browser (the model is localised when a project opens) and on the server (document view, exports) |
 | Server messages, activity, notifications | English templates in `backend/almlight/locales/de.json` (`messages`) | On the server per request; stored texts stay English and are translated when shown |
 | E-mail digests, Word/PDF texts | `texts` in `backend/almlight/locales/de.json` | On the server, in the recipient's or requester's language |

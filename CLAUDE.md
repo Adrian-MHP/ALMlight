@@ -46,12 +46,12 @@ structural; `docs/13-feature-catalogue.md` says what already exists.
 ## Commands
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                        # API/unit tests (422)
+docker compose -f compose.test.yaml run --rm backend-tests                        # API/unit tests (912)
 docker compose -f compose.test.yaml run --rm --no-deps backend-tests ruff check .  # lint, line-length 120
 docker run --rm -v "$PWD/frontend":/web -w /web node:22-alpine sh -c "npm ci && npm run build"
 docker compose -f compose.test.yaml up -d --build app && \
   docker compose -f compose.test.yaml run --rm e2e && \
-  docker compose -f compose.test.yaml down                                         # browser E2E (109)
+  docker compose -f compose.test.yaml down                                         # browser E2E (129)
 ```
 
 Never change application code to make a test pass. Every rule needs a negative test that proves it refuses.

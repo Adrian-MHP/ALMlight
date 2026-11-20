@@ -64,9 +64,16 @@ def _out(db: Session, p: Project, user: User) -> ProjectOut:
 
 
 @router.get("/templates")
-def templates(_: User = Depends(current_user)) -> list[dict[str, Any]]:
-    return [{"key": t.key, "label": t.label, "description": t.description,
-             "item_types": [it.label for it in t.item_types]} for t in available_templates().values()]
+def templates(_: User = Depends(current_user), locale: str = Depends(ui_locale)) -> list[dict[str, Any]]:
+    """The shipped process templates, in the user's language, general ones first, then by name."""
+    def word(t: Any, text: str | None) -> str | None:
+        return t.translations.get(locale, {}).get(text, text) if text and locale != "en" else text
+
+    rows = [{"key": t.key, "label": word(t, t.label), "description": word(t, t.description),
+             "category": t.category, "standards": t.standards,
+             "item_types": [word(t, it.label) for it in t.item_types]} for t in available_templates().values()]
+    rows.sort(key=lambda r: (r["category"] != "general", str(r["label"]).lower()))
+    return rows
 
 
 @router.get("/projects", response_model=list[ProjectOut])

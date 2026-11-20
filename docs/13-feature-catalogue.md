@@ -1,6 +1,6 @@
 # 13 Feature catalogue — Ariadne compared with an enterprise engineering backbone
 
-This catalogue lists what Ariadne 0.8 delivers, grouped by the capability areas customers know from the enterprise
+This catalogue lists what Ariadne 0.12 delivers, grouped by the capability areas customers know from the enterprise
 suites: **Polarion ALM** for requirements, tests, documents and process, and **Teamcenter** for product structure,
 change and data management. The reference column describes the capability as users of those suites expect it; it is
 an orientation based on publicly documented functionality, not a feature-by-feature statement about a specific
@@ -10,13 +10,13 @@ release of those products.
 
 ## 13.1 Summary
 
-| Capability area | Reference | Ariadne 0.8 |
+| Capability area | Reference | Ariadne 0.12 |
 |---|---|---|
 | Requirements & live documents | Polarion | ● |
 | Traceability & impact analysis | Polarion | ● |
 | Workflow, review, e-signature, audit | Polarion / Teamcenter | ● |
 | Test management | Polarion | ● (run-level parameters; no per-case parameters) |
-| Risk management (FMEA, HARA) | Polarion (FMEA/risk templates), medini analyze | ● FMEA, HARA with ISO 26262 ASIL, safety goals |
+| Risk management (FMEA, HARA) | Polarion (FMEA/risk templates), medini analyze | ● FMEA, HARA with ISO 26262 ASIL (rule reproduced as data; confirm against the licensed text), safety goals, rating matrices (risk value, assurance level, integrity level), TARA chain ([23](23-safety-security-library.md)) |
 | Release planning | Polarion Plans | ● releases, iterations, milestones, capacity, planning board |
 | Kanban boards | Polarion boards | ● configurable, drag & drop runs workflow transitions |
 | Schedule / timeline | Teamcenter Schedule Manager | ● Gantt, FS/SS/FF/SF dependencies with lag, critical path, baseline comparison, auto-schedule |
@@ -73,7 +73,8 @@ release of those products.
 | Electronic signatures (password re-entry, meaning) | 21 CFR Part 11 style | ● | |
 | Tamper-evident audit trail | both | ● | Hash chain with verification |
 | Role-based access | both | ● | Viewer, contributor, reviewer, manager, admin; no per-field ACLs (◐) |
-| Process templates for standards (ASPICE, ISO 26262, IEC 62304, IEC 62443) | Polarion solution templates | ◐ | Systems-engineering template; further standard templates are YAML work per customer |
+| Safety & security templates (ISO 26262 with SOTIF, ISO/SAE 21434, IEC 62443, IEC 61508, combined automotive) | standard-specific solution templates | ● | Five templates in their own picker category, orientation not compliance, no standard text, German labels ([23](23-safety-security-library.md)) |
+| Process templates for other standards (ASPICE, IEC 62304) | Polarion solution templates | ◐ | Systems-engineering template; further standard templates are YAML work per customer |
 
 ## 13.5 Test management
 
@@ -91,7 +92,10 @@ release of those products.
 | Test run templates | Polarion run templates, TestRail milestones | ● | A template item with fields and a selection rule; runs link back (`created_from`) |
 | Parametrised runs | Polarion test parameters, Xray environments | ◐ | Run-level parameters (`keyvalue`); per-case parameters and a combination matrix are not built |
 | Run overview metrics | TestRail run summary, Jama cycle progress | ● | `GET …/summary`: progress, results, pass rate, defects, outdated, time, testers, requirement coverage |
-| Run reports | Polarion test run report | ◐ | Excel, CSV, JSON (formula-injection safe); a PDF report is not built |
+| Run reports | Polarion test run report | ● | Excel, CSV, JSON (formula-injection safe) and a PDF report: header, summary, results, findings with failed steps and defects, requirement coverage, sign-off block; no charts, report templates or e-signatures |
+| Offline execution round trip | Polarion Excel round trip, Xray/TestRail-style spreadsheets | ● | The run's Excel export is the form; the filled-in file goes back into the same run by test case key, with a preview. Origin hashes tell a stale file from a tester's change: conflicts with results entered online meanwhile are held back unless overwritten. The importing user is the executor; a blank cell never clears a value; a different tester per row is not supported |
+| Test specification exchange with steps | Polarion Excel import/export, TestRail and Xray case import | ● | Excel, CSV and JSON, one row per step; update by key, create below a document, all-or-nothing, frozen or change-controlled cases refused; no rename, move or delete by file, no baseline export |
+| CI result formats (TestNG, NUnit, xUnit.net, TRX, Robot Framework, Cucumber) | Polarion importers, Xray/TestRail CI integrations | ● | One importer, format detected from the file, preview with `dry_run`; hardened XML/JSON parsing with caps. Result files of single test-management tools, Allure and TAP are not read |
 | Polarion "automatic" selection (re-sync) | Polarion | ○ | Selection is a snapshot; an explicit "add missing" is a later step |
 
 ## 13.6 Risk management
@@ -102,7 +106,9 @@ release of those products.
 | Risk matrix before/after mitigation | risk dashboards | ● | Click-to-filter register |
 | Mitigation traceability | both | ● | `mitigated by` → requirements, design, tests (suspect on change) |
 | Residual-risk acceptance with e-signature | regulated processes | ● | Approval workflow |
-| HARA/ASIL determination tables | ISO 26262 templates, medini analyze | ● | Hazard type with S/E/C, ASIL computed per ISO 26262-3; HARA import/export |
+| HARA/ASIL determination tables | ISO 26262 templates, medini analyze | ● | Hazard type with S/E/C, ASIL computed per ISO 26262-3 (rule reproduced as data; confirm against the licensed text); HARA import/export |
+| Rating matrices (risk value, assurance level, integrity level) | risk-assessment tools | ● | Computed lookup fields from two ratings, scored options, a heat map page with before/after treatment; the tables of the shipped templates are examples to calibrate ([7.2.1](07-configuration-guide.md#721-computed-fields-formula-classify-matrix-scored-options), [23](23-safety-security-library.md)) |
+| TARA chain (assets, damage and threat scenarios, attack paths, risk value, goals, claims, controls) | threat-analysis tools | ● | Item types and links with computed impact, attack potential, feasibility, risk value and assurance level; suspect links guard the copied ratings |
 
 ## 13.7 Planning and work management
 

@@ -76,8 +76,16 @@ ALMlight.)*
 - **Variants**: feature model with constraints, product variants, and applicability expressions on items and links,
   plus a configurator.
 - **Verification**: test cases with steps, step-by-step execution with actual results, defects from failed steps,
-  test runs pinned to versions, JUnit XML import from CI and export of a run (the file imports again unchanged), re-test detection, and maturity per system element
-  (specified / realised / verified / validated).
+  test runs pinned to versions, JUnit XML import from CI and export of a run (the file imports again unchanged), CI
+  results also from TestNG, NUnit, xUnit.net, TRX, Robot Framework and Cucumber, offline execution through an Excel
+  round trip into the same run (stale files cannot overwrite online results), test cases with steps as Excel/CSV/JSON,
+  a PDF test report, re-test detection, and maturity per system element (specified / realised / verified / validated).
+- **Safety & security templates**: five process templates oriented to ISO 26262 (with SOTIF), ISO/SAE 21434 (TARA with
+  assurance levels and vulnerability management), IEC 62443 and IEC 61508, plus a combined automotive one — chains
+  from hazard or threat to goal, requirement, control and evidence, gap queries, and **rating matrices** (a risk value
+  or integrity level looked up from two ratings, shown as a heat map before and after treatment). The tables are
+  examples to calibrate and no standard text is reproduced; this is orientation, not compliance
+  ([guide](docs/23-safety-security-library.md)).
 - **Risk management (FMEA)**: severity, occurrence, detection, computed RPN and risk level, risk matrix before and
   after mitigation, mitigation traceability and residual-risk acceptance with e-signature.
 - **Queries like Polarion**: query builder with chips for any field, link, date, user or plan (*is / is not*,
@@ -139,7 +147,12 @@ docker compose up -d --build
 Open <http://localhost:48080>. Sign in as `admin` with the password from `.env`; if it was left empty, the
 generated password is in `docker compose logs app`. With demo data enabled, the users `alex` (contributor),
 `rita` (reviewer) and `max` (manager) share the password `demo1234` and work in the project **DEMO**, a generic
-smart-sensor product platform.
+smart-sensor product platform. Two fictional demo projects come with it: **NIM** (Nimbus Climate Controller, users
+`ines`, `paul`, `vera`, `theo`, `mona`) shows function orientation ([guide](docs/21-function-orientation.md)), and
+**HLG** (Halcyon Liftgate Module, users `greta` safety manager, `malik` security manager, `noor` reviewer, `emil`
+engineer) shows the combined automotive safety and security template with a HARA, a TARA, the rating-matrix heat map
+and a deliberately open gap ([guide](docs/23-safety-security-library.md)). The demo users sign in with `demo1234`
+only while `ALMLIGHT_DEMO_SIGN_IN` is on; switched off, the known password is replaced at the next start.
 
 API documentation: <http://localhost:48080/api/v1/docs>
 
@@ -254,7 +267,8 @@ calculator.
 | [Architecture diagrams](docs/20-architecture-diagrams.md) | Modelling in Ariadne compared with EA, Cameo and ArchiMate; diagrams as views over the model |
 | [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
 | [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0036 |
+| [Safety & security library](docs/23-safety-security-library.md) | Five process templates oriented to ISO 26262, ISO/SAE 21434, IEC 62443 and IEC 61508: chains, rating tables to calibrate, gap queries, limits |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0040 |
 
 ## Technology
 
@@ -271,22 +285,32 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 422 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 912 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 109 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 129 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.11.0: **test runs reworked** — test cases are added from the run itself (project picker, a test
-specification, or a baseline of it with the versions frozen), runs carry kind and parameters, are created from run
-templates, show their metrics on the overview and export to Excel, CSV, JSON and JUnit XML
-([guide](docs/09-api-and-integrations.md), [ADR-0037](docs/adr/0037-test-run-selection-pinning-and-templates.md)); and
-**function orientation** — functional chains, evidence reuse per configuration and the shelf of function building
-blocks, with a neutral process template and a fictional demo project, collected in a
-[solution library](docs/22-solution-library.md) for customer demos ([guide](docs/21-function-orientation.md)); on top
-of 0.10.2 (**test runs as JUnit XML**, a run downloads and imports again with the same results), 0.10 (**architecture diagrams** — views of the project's own model, where a drawn relationship is a
+Version 0.12.0: **verification exchange** — a run is executed offline through its Excel export and the filled-in file
+goes back into the same run, with a preview and conflicts reported where a colleague entered a result online meanwhile;
+test cases travel with their steps as Excel, CSV or JSON; CI results are read from TestNG, NUnit, xUnit.net, VSTest
+TRX, Robot Framework, Cucumber and behave besides JUnit; a run has a PDF report
+([guide](docs/09-api-and-integrations.md), [ADR-0040](docs/adr/0040-verification-exchange-formats.md)); **safety and
+security templates** — five process templates oriented to ISO 26262 (with SOTIF), ISO/SAE 21434, IEC 62443 and
+IEC 61508 and a combined automotive one, built on **rating matrices** (computed lookup fields over two ratings, scored
+options, a heat-map page) and a fictional demo project
+([guide](docs/23-safety-security-library.md), [ADR-0038](docs/adr/0038-rating-matrices-scored-options-and-template-categories.md),
+[ADR-0039](docs/adr/0039-safety-and-security-template-family.md)); and **hardening** — BOM, report and medini exports are
+formula-safe like the others, Excel and XML/JSON input is guarded against crafted files, request bodies are capped
+(`413`), yes/no form flags are strict; on top of 0.11.0 (**test runs reworked** — test cases are added from the run
+itself (project picker, a test specification, or a baseline of it with the versions frozen), runs carry kind and
+parameters, are created from run templates, show their metrics on the overview and export to Excel, CSV, JSON and
+JUnit XML ([ADR-0037](docs/adr/0037-test-run-selection-pinning-and-templates.md)); and **function orientation** —
+functional chains, evidence reuse per configuration and the shelf of function building blocks, with a neutral process
+template and a fictional demo project, collected in a [solution library](docs/22-solution-library.md) for customer
+demos ([guide](docs/21-function-orientation.md))), 0.10.2 (**test runs as JUnit XML**, a run downloads and imports again with the same results), 0.10 (**architecture diagrams** — views of the project's own model, where a drawn relationship is a
 real link ([guide](docs/20-architecture-diagrams.md)); the demo project carries three of them), 0.9 (an **AI assistant** that answers from the
 project's data and proposes changes you confirm, [guide](docs/19-ai-assistant.md)) and 0.8 (sign-in protection, projects open to every signed-in user,
 revisions picked from the repository, running on Azure Container Apps — [guide](docs/18-azure-container-apps.md)):
@@ -297,8 +321,5 @@ interface), 0.6 (query builder and
 query language, bulk edit, Kanban boards, plans with capacity, Gantt timeline with critical path, workflow viewer),
 0.5 (tests, risks, BOM, files, notifications, Word templates, SSO)
 and 0.4 (rich text, real-time co-editing, live documents with time travel, branches, reports, Word/ReqIF round trips).
-Not yet released: **function orientation** (evidence reuse per configuration, functional chains, the shelf —
-[guide](docs/21-function-orientation.md)), the `function_oriented` process template with a fictional demo project, and
-the [solution library](docs/22-solution-library.md) for tailoring customer demos.
 How it compares with Polarion and Teamcenter: [feature catalogue](docs/13-feature-catalogue.md). Next increments:
 [roadmap](docs/06-mvp-scope-roadmap.md).

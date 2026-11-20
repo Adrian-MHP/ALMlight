@@ -136,6 +136,13 @@ a.item-key:hover { text-decoration: underline; }
 .risk-matrix th { font-size: 10px; color: var(--mantine-color-dimmed); font-weight: 500; width: 18px; }
 .risk-axis-y { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 11px; color: var(--mantine-color-dimmed); text-align: center; }
 .risk-axis-x { grid-column: 2; font-size: 11px; color: var(--mantine-color-dimmed); text-align: center; }
+.matrix-grid { display: grid; grid-template-columns: 18px 1fr; grid-template-rows: 1fr 18px; gap: 4px; }
+.matrix-grid table { border-collapse: separate; border-spacing: 2px; width: 100%; table-layout: fixed; }
+.matrix-grid td { height: 34px; text-align: center; font-size: 12px; border-radius: 3px; }
+.matrix-grid th { font-size: 11px; color: var(--mantine-color-dimmed); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matrix-grid th[scope="row"] { width: 96px; text-align: right; padding-right: 6px; }
+.matrix-axis-y { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 11px; color: var(--mantine-color-dimmed); text-align: center; }
+.matrix-axis-x { grid-column: 2; font-size: 11px; color: var(--mantine-color-dimmed); text-align: center; }
 .plan-timeline { position: relative; }
 .plan-row { display: grid; grid-template-columns: 220px 1fr; align-items: center; gap: 8px; padding: 4px 0; }
 .plan-row:hover { background: var(--mantine-color-default-hover); }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="ci">
+  <testsuite name="sensor" tests="4" failures="1" skipped="1">
+    <properties>
+      <property name="build" value="2.1.0"/>
+      <property name="environment" value="Rig"/>
+    </properties>
+    <testcase classname="sensor.range" name="full_scale" time="0.120"/>
+    <testcase classname="sensor.output" name="test_TC-2_current_loop" time="0.300">
+      <failure message="expected 20.0 mA, got 19.2 mA">assert 19.2 == 20.0</failure>
+    </testcase>
+    <testcase classname="sensor.output" name="test_TC-3_offset" time="0.010">
+      <skipped message="no rig"/>
+    </testcase>
+    <testcase classname="sensor.other" name="test_unmapped" time="0.001"/>
+  </testsuite>
+</testsuites>

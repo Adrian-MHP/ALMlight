@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Badge, Box, Button, Card, Group, Modal, Select, SimpleGrid, Stack, Text, Textarea, TextInput } from "@mantine/core";
-import { IconPlus } from "@tabler/icons-react";
+import { Alert, Badge, Box, Button, Card, Group, Modal, Select, SimpleGrid, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { IconInfoCircle, IconPlus } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
 import { useMe, useProjectMutation, useProjects, useTemplates } from "@/api/hooks";
@@ -29,6 +29,7 @@ export function ProjectsPage() {
 }
 
 export function ProjectCard({ p }: { p: Project }) {
+  const templateLabel = (useTemplates().data ?? []).find((t) => t.key === p.template_key)?.label ?? p.template_key;
   return (
     <Card withBorder padding="md" component={Link} to={`/p/${p.key}`} className="project-card" data-testid={`project-card-${p.key}`}>
       <Group justify="space-between" mb={6} wrap="nowrap">
@@ -42,7 +43,7 @@ export function ProjectCard({ p }: { p: Project }) {
         {p.role && <Badge variant="light" color="gray" style={{ flexShrink: 0, maxWidth: "none" }}>{p.role}</Badge>}
       </Group>
       <Text size="sm" c="dimmed" lineClamp={2}>{p.description || "—"}</Text>
-      <Text size="xs" c="dimmed" mt="sm">{tx("Process template: {template_key}", { template_key: p.template_key })}</Text>
+      <Text size="xs" c="dimmed" mt="sm">{tx("Process template: {template_key}", { template_key: templateLabel })}</Text>
     </Card>
   );
 }
@@ -60,6 +61,11 @@ function CreateProjectModal({ opened, onClose }: { opened: boolean; onClose: () 
     onSuccess: (p) => { qc.invalidateQueries({ queryKey: ["projects"] }); qc.invalidateQueries({ queryKey: ["me"] }); onClose(); navigate(`/p/${p.key}`); },
   });
   const tpl = templates.find((t) => t.key === template);
+  // grouped by category (the server sends the general templates first); only groups that have a template are shown
+  const groups = [{ group: tx("General"), items: templates.filter((t) => (t.category ?? "general") === "general") },
+    { group: tx("Safety & Security"), items: templates.filter((t) => t.category === "safety_security") }]
+    .filter((g) => g.items.length > 0)
+    .map((g) => ({ group: g.group, items: g.items.map((t) => ({ value: t.key, label: t.label })) }));
   return (
     <Modal opened={opened} onClose={onClose} title={tx("New project")} size="lg">
       <Stack>
@@ -70,8 +76,19 @@ function CreateProjectModal({ opened, onClose }: { opened: boolean; onClose: () 
         </Group>
         <Textarea label={tx("Description")} value={description} onChange={(e) => setDescription(e.currentTarget.value)} autosize minRows={2} />
         <Select label={tx("Process template")} description={tx("Information model: item types, links and workflows (can be tailored later)")}
-          data={templates.map((t) => ({ value: t.key, label: t.label }))} value={template} onChange={setTemplate} allowDeselect={false} />
-        {tpl && <Text size="xs" c="dimmed">{tx("{description} Item types: {item_types}.", { description: tpl.description, item_types: tpl.item_types.join(", ") })}</Text>}
+          data={groups} value={template} onChange={setTemplate} allowDeselect={false} data-testid="template-select" />
+        {tpl && <Text size="xs" c="dimmed" data-testid="template-description">{tx("{description} Item types: {item_types}.", { description: tpl.description, item_types: tpl.item_types.join(", ") })}</Text>}
+        {tpl && (tpl.standards ?? []).length > 0 && (
+          <Group gap={6} data-testid="template-standards">
+            <Text size="xs" c="dimmed">{tx("Standards")}</Text>
+            {(tpl.standards ?? []).map((s) => <Badge key={s} variant="light" color="gray" style={{ textTransform: "none" }}>{s}</Badge>)}
+          </Group>
+        )}
+        {tpl?.category === "safety_security" && (
+          <Alert variant="light" color="blue" icon={<IconInfoCircle size={16} />} data-testid="template-safety-note">
+            {tx("These templates structure the work products of the standards. They do not make a product compliant; the organisation's process, evidence and assessment do.")}
+          </Alert>
+        )}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>{tx("Cancel")}</Button>
           <Button onClick={() => create.mutate(undefined)} loading={create.isPending} disabled={key.length < 2 || !name.trim()}

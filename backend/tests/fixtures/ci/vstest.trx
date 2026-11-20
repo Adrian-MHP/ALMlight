@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TestRun id="a0000000-0000-0000-0000-000000000001" name="ci" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="e1" testId="11111111-0000-0000-0000-000000000001" testName="FullScale" duration="00:00:00.1200000" outcome="Passed"/>
+    <UnitTestResult executionId="e2" testId="11111111-0000-0000-0000-000000000002" testName="Test_TC-2_CurrentLoop" duration="00:00:00.3000000" outcome="Failed">
+      <Output>
+        <ErrorInfo>
+          <Message>expected 20.0 mA, got 19.2 mA</Message>
+          <StackTrace>at Sensor.Output.Test_TC-2_CurrentLoop()</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="e3" testId="11111111-0000-0000-0000-000000000003" testName="Test_TC-3_Offset" duration="00:00:00.0000000" outcome="NotExecuted"/>
+    <UnitTestResult executionId="e4" testId="11111111-0000-0000-0000-000000000004" testName="Unmapped" duration="00:00:00.0010000" outcome="Passed"/>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="FullScale" id="11111111-0000-0000-0000-000000000001">
+      <TestMethod codeBase="sensor.dll" className="Sensor.Range, sensor, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null" name="FullScale"/>
+    </UnitTest>
+    <UnitTest name="Test_TC-2_CurrentLoop" id="11111111-0000-0000-0000-000000000002">
+      <TestMethod codeBase="sensor.dll" className="Sensor.Output, sensor, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null" name="Test_TC-2_CurrentLoop"/>
+    </UnitTest>
+    <UnitTest name="Test_TC-3_Offset" id="11111111-0000-0000-0000-000000000003">
+      <TestMethod codeBase="sensor.dll" className="Sensor.Output, sensor, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null" name="Test_TC-3_Offset"/>
+    </UnitTest>
+    <UnitTest name="Unmapped" id="11111111-0000-0000-0000-000000000004">
+      <TestMethod codeBase="sensor.dll" className="Sensor.Other, sensor, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null" name="Unmapped"/>
+    </UnitTest>
+  </TestDefinitions>
+</TestRun>

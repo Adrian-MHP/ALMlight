@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<assemblies timestamp="01/01/2026 10:00:00">
+  <assembly name="sensor.dll" total="4" passed="2" failed="1" skipped="1" time="0.5">
+    <collection name="Test collection for Sensor" total="4" passed="2" failed="1" skipped="1" time="0.5">
+      <test name="Sensor.Range.FullScale" type="Sensor.Range" method="FullScale" time="0.120" result="Pass"/>
+      <test name="Sensor.Output.Test_TC-2_CurrentLoop" type="Sensor.Output" method="Test_TC-2_CurrentLoop" time="0.300" result="Fail">
+        <failure exception-type="Xunit.Sdk.EqualException">
+          <message><![CDATA[expected 20.0 mA, got 19.2 mA]]></message>
+          <stack-trace><![CDATA[at Sensor.Output.Test_TC-2_CurrentLoop()]]></stack-trace>
+        </failure>
+      </test>
+      <test name="Sensor.Output.Offset" type="Sensor.Output" method="Offset" time="0.000" result="Skip">
+        <traits>
+          <trait name="Requirement" value="TC-3"/>
+        </traits>
+        <reason><![CDATA[no rig]]></reason>
+      </test>
+      <test name="Sensor.Other.Unmapped" type="Sensor.Other" method="Unmapped" time="0.001" result="Pass"/>
+    </collection>
+  </assembly>
+</assemblies>

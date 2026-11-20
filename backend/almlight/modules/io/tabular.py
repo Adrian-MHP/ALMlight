@@ -7,7 +7,12 @@ key, cell = comma-separated target keys). Import accepts the same layout: rows w
 ``dry_run`` validates and reports without writing.
 
 Rich text travels as Markdown (formatting, lists, tables, links and images survive editing in Excel); a cell
-that was not changed leaves the item text exactly as it is.
+that was not changed leaves the item text exactly as it is. Text that starts with ``= + - @`` is escaped on export
+and unescaped on import (``xlsx_safe``), so a spreadsheet never evaluates it and a round trip returns it unchanged.
+
+Test steps are written as numbered lines (``1. action → expected``) and are *not* read back by this layout (one
+row = one item): a ``steps`` cell is ignored with the warning ``steps_ignored``. The test-case exchange
+(``verification/case_exchange.py``) reads steps; it feeds this module's ``import_rows`` with logical rows.
 """
 
 from __future__ import annotations
@@ -16,13 +21,14 @@ import csv
 import io
 from typing import Any
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.errors import DomainError, ValidationFailed
 from almlight.core.richtext import text_key, to_markdown, to_text
 from almlight.modules.identity.models import User
+from almlight.modules.io import xlsx_safe
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
@@ -34,8 +40,23 @@ BASE_COLUMNS = ["key", "type", "title", "state", "version", "owner", "descriptio
 MAX_ROWS = 20_000
 
 
-def _rows_for_export(db: Session, project: Project, types: list[str] | None,
-                     query: Any = None) -> tuple[list[str], list[list[Any]]]:
+class RowError(ValidationFailed):
+    """A row that cannot be applied, with a machine readable code (``locked``, ``not_a_test_case`` ...)."""
+
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message, details)
+        self.code = code
+
+
+def steps_text(steps: list[Any]) -> str:
+    """Test steps as numbered lines, the form Word and PDF use: ``1. action → expected``."""
+    return "\n".join(
+        f"{i}. {s.get('step', '')} → {s.get('expected', '')}".rstrip(" →") if isinstance(s, dict) else f"{i}. {s}"
+        for i, s in enumerate(steps, 1))
+
+
+def _rows_for_export(db: Session, project: Project, types: list[str] | None, query: Any = None, *,
+                     excel: bool = False) -> tuple[list[str], list[list[Any]]]:
     model = project.model
     if query is not None:  # the item list's filter (search, states, traceability gap, release)
         from almlight.modules.items.service import query_items
@@ -48,52 +69,59 @@ def _rows_for_export(db: Session, project: Project, types: list[str] | None,
         stmt = select(Item).where(Item.project_id == project.id, Item.deleted_at.is_(None),
                                   Item.type_key.in_([t.key for t in selected])).order_by(Item.type_key, Item.seq)
         items = db.execute(stmt).scalars().all()
-    field_keys: list[str] = []
-    kv_keys: set[str] = set()
+    fields: dict[str, str] = {}  # column -> field type
     for t in selected:
         for f in t.fields:
             # a diagram canvas is no cell value (and openpyxl cannot write a dict at all)
-            if f.key not in field_keys and f.type != "diagram":
-                field_keys.append(f.key)
-            if f.type == "keyvalue":
-                kv_keys.add(f.key)
-    structural = model.structural_link_types()
+            if f.type != "diagram":
+                fields.setdefault(f.key, f.type)
     link_keys = [lt.key for lt in model.link_types if not lt.structural]
+    header = BASE_COLUMNS + list(fields) + link_keys
+    rows = item_rows(db, project, items, fields, link_keys)
+    escape = xlsx_safe.escape_cell if excel else xlsx_safe.escape_formula  # only an Excel cell has a length limit
+    return header, [[escape(c) for c in row] for row in rows]
+
+
+def item_rows(db: Session, project: Project, items: list[Item], fields: dict[str, str], link_keys: list[str]
+              ) -> list[list[Any]]:
+    """One row per item: the base columns, one cell per field (``fields``: key -> field type) and one per link type.
+    Values are as stored (not escaped)."""
+    structural = project.model.structural_link_types()
     ids = [i.id for i in items]
     outgoing: dict[Any, dict[str, list[str]]] = {i: {} for i in ids}
     parents: dict[Any, str] = {}
     users = {u.id: u.username for u in db.execute(select(User)).scalars()}
     if ids:
-        rows = db.execute(
+        for link, target_key in db.execute(
             select(Link, Item.key).join(Item, Item.id == Link.target_id)
             .where(Link.source_id.in_(ids), Link.deleted_at.is_(None))
-        ).all()
-        keys = {i.id: i.key for i in items}
-        for link, target_key in rows:
+        ).all():
             outgoing[link.source_id].setdefault(link.type_key, []).append(target_key)
-        for link in db.execute(
-            select(Link).where(Link.target_id.in_(ids), Link.type_key.in_(structural), Link.deleted_at.is_(None))
-        ).scalars():
-            if link.source_id in keys:
-                parents.setdefault(link.target_id, keys[link.source_id])
-    header = BASE_COLUMNS + field_keys + link_keys
+        for link, source_key in db.execute(
+            select(Link, Item.key).join(Item, Item.id == Link.source_id)
+            .where(Link.target_id.in_(ids), Link.type_key.in_(structural), Link.deleted_at.is_(None),
+                   Item.project_id == project.id, Item.deleted_at.is_(None))
+        ).all():
+            parents.setdefault(link.target_id, source_key)
     out = []
     for it in items:
         row = [it.key, it.type_key, it.title, it.state or "", it.version_label, users.get(it.owner_id, ""),
                to_markdown(it.description), it.applicability or "", parents.get(it.id, "")]
-        for fk in field_keys:
+        for fk, ftype in fields.items():
             v = it.fields.get(fk)
-            if fk in kv_keys and isinstance(v, list):  # parameters as "key=value; key=value"
+            if ftype == "keyvalue" and isinstance(v, list):  # parameters as "key=value; key=value"
                 v = keyvalue_text(v)
-            elif isinstance(v, list):  # tags, multi-select, and test steps as "action → expected"
-                v = ", ".join(" → ".join(str(x) for x in e.values()) if isinstance(e, dict) else str(e) for e in v)
+            elif ftype == "steps" and isinstance(v, list):  # test steps as numbered lines (see module text)
+                v = steps_text(v)
+            elif isinstance(v, list):  # tags and multi-select
+                v = ", ".join(str(e) for e in v)
             elif isinstance(v, dict):
                 v = ""
             row.append("" if v is None else v)
         for lk in link_keys:
             row.append(", ".join(sorted(outgoing[it.id].get(lk, []))))
         out.append(row)
-    return header, out
+    return out
 
 
 def export_csv(db: Session, project: Project, types: list[str] | None = None, query: Any = None) -> bytes:
@@ -106,7 +134,7 @@ def export_csv(db: Session, project: Project, types: list[str] | None = None, qu
 
 
 def export_xlsx(db: Session, project: Project, types: list[str] | None = None, query: Any = None) -> bytes:
-    header, rows = _rows_for_export(db, project, types, query)
+    header, rows = _rows_for_export(db, project, types, query, excel=True)
     wb = Workbook()
     ws = wb.active
     ws.title = "Items"
@@ -119,42 +147,89 @@ def export_xlsx(db: Session, project: Project, types: list[str] | None = None, q
     return buf.getvalue()
 
 
-def _read_table(filename: str, content: bytes) -> list[dict[str, str]]:
-    if filename.lower().endswith((".xlsx", ".xlsm")):
-        try:
-            wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        except Exception as exc:  # noqa: BLE001
-            raise ValidationFailed(f"Cannot read Excel file: {exc}") from None
-        ws = wb.worksheets[0]
-        it = ws.iter_rows(values_only=True)
-        try:
-            header = [str(h).strip() if h is not None else "" for h in next(it)]
-        except StopIteration:
-            return []
-        rows = []
-        for values in it:
-            if values is None or all(v is None or str(v).strip() == "" for v in values):
-                continue
-            rows.append({header[i]: ("" if v is None else str(v)) for i, v in enumerate(values) if i < len(header)})
-        return rows
-    text = content.decode("utf-8-sig", errors="replace")
-    try:
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
-    except csv.Error:
-        dialect = csv.excel
-    return [dict(r) for r in csv.DictReader(io.StringIO(text), dialect=dialect)]
+def cell_text(value: Any) -> str:
+    """A cell of a table file as text (whole numbers without a decimal point)."""
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def read_table(filename: str, content: bytes, *, max_rows: int = MAX_ROWS, notes: dict[str, Any] | None = None
+               ) -> list[tuple[int, list[str]]]:
+    """The records of an `.xlsx` (first sheet) or CSV file as `(file row, cells)`; the header is row 1. `notes`
+    collects what the reader wants to tell (`xlsx_safe.GAP_WARNING`)."""
+    if filename.lower().endswith(xlsx_safe.SPREADSHEET_EXT):
+        wb = xlsx_safe.open_workbook(content)
+        rows = xlsx_safe.sheet_rows(wb.worksheets[0], max_rows=max_rows, notes=notes)
+    else:
+        rows = xlsx_safe.read_csv(content, max_rows=max_rows)
+    return [(n, [cell_text(v) for v in cells]) for n, cells in rows]
+
+
+def check_columns(header: list[str]) -> None:
+    """Names starting with ``__`` are the importer's own keys for a logical row (``__fields__``, ``__error__`` ...):
+    a file must not use them as a column."""
+    reserved = [h for h in header if h.startswith("__")]
+    if reserved:
+        raise xlsx_safe.refuse("reserved_column", "A column name must not start with '__'", columns=reserved[:5])
+
+
+def _read_table(filename: str, content: bytes, notes: dict[str, Any] | None = None
+                ) -> list[tuple[int, dict[str, str]]]:
+    rows = read_table(filename, content, notes=notes)
+    if not rows:
+        return []
+    header = [h.strip() for h in rows[0][1]]
+    check_columns(header)
+    return [(n, {header[i]: v for i, v in enumerate(cells) if i < len(header)}) for n, cells in rows[1:]]
 
 
 def import_table(
     db: Session, project: Project, actor: User, filename: str, content: bytes, *, default_type: str | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    rows = _read_table(filename, content)
-    if len(rows) > MAX_ROWS:
-        raise ValidationFailed(f"At most {MAX_ROWS} rows per import")
+    notes: dict[str, Any] = {}
+    table = _read_table(filename, content, notes)
+    rows = [{**{(k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k}, "__row__": n}
+            for n, raw in table]
+    return xlsx_safe.add_notes(import_rows(db, project, actor, rows, default_type=default_type, dry_run=dry_run),
+                               notes)
+
+
+def _check_typed(f: Any, key: str, value: Any) -> None:
+    """A typed value from a JSON file: only what the field type can take (a list for a multi-select, tags or key/value
+    list, an object for key/value), so that validation later sees nothing it cannot compare."""
+    if f is None:
+        raise ValidationFailed(f"unknown field '{key}'")
+    if isinstance(value, dict):
+        ok = f.type == "keyvalue"
+    elif isinstance(value, list):
+        ok = f.type == "keyvalue" or (f.type in ("multienum", "tags") and all(isinstance(v, str) for v in value))
+    else:
+        ok = value is None or isinstance(value, (str, int, float, bool))
+    if not ok:
+        raise ValidationFailed(f"'{key}' has a value that its field type cannot take")
+
+
+def import_rows(
+    db: Session, project: Project, actor: User, rows: list[dict[str, Any]], *, default_type: str | None = None,
+    default_parent: str | None = None, allowed_types: list[str] | None = None, steps_field: str | None = None,
+    dry_run: bool = True, change_note: str = "CSV/Excel import",
+) -> dict[str, Any]:
+    """Create or update items from logical rows, all or nothing in one savepoint (``dry_run`` rolls it back).
+
+    A logical row is a dict of lower-case column name -> stripped text (a column that is absent is not touched) plus
+    optional extras: ``__row__`` (the number reported for the row), ``__error__`` (``(code, text)``: the row was refused
+    by the reader and is reported as it is), ``__fields__`` (typed field values, ``None`` clears), ``__steps__`` (the
+    value of the ``steps_field``) and ``__links__`` (link type -> target keys). ``allowed_types`` limits the item types
+    (the test-case exchange: test cases only); ``default_parent`` places *created* items under that item.
+    """
     model = project.model
     link_keys = {lt.key for lt in model.link_types if not lt.structural}
     results: list[dict[str, Any]] = []
+    warnings: set[str] = set()
     errors = 0
     created: dict[str, Item] = {}
     pending_links: list[tuple[int, Item, str, list[str]]] = []
@@ -170,13 +245,32 @@ def import_table(
         if r is not None and r["action"] == "unchanged":
             r["action"] = "updated"
 
+    def fail(idx: int, exc: DomainError, key: str | None = None) -> None:
+        nonlocal errors
+        errors += 1
+        entry: dict[str, Any] = {"row": idx, "action": "error", "error": exc.message, "details": exc.details,
+                                 "code": exc.code}
+        if key:
+            entry["key"] = key
+        results.append(entry)
+
     savepoint = db.begin_nested()
     try:
-        for idx, raw in enumerate(rows, start=2):  # row 1 is the header
-            row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items() if k}
+        for position, row in enumerate(rows, start=2):  # row 1 is the header
+            idx = row.get("__row__", position)
+            if "__error__" in row:
+                code, text = row["__error__"]
+                fail(idx, RowError(code, text), row.get("key") or None)
+                continue
+            key = row.get("key", "").upper()
             try:
+                cut = next((k for k, v in row.items() if not k.startswith("__") and xlsx_safe.is_cut(v)), None) \
+                    or ("steps" if any(xlsx_safe.is_cut(v) for s in row.get("__steps__") or [] for v in s.values())
+                        else None)
+                if cut:  # a text the export had to cut: importing it would silently shorten the item
+                    raise RowError("truncated_cell", f"The text in '{cut}' was cut when the file was exported "
+                                   "- importing it would shorten the item")
                 type_key = row.get("type") or default_type
-                key = row.get("key", "").upper()
                 existing = None
                 if key:
                     existing = db.execute(
@@ -185,13 +279,29 @@ def import_table(
                 if existing is None and not type_key:
                     raise ValidationFailed("column 'type' is required for new items")
                 t = items_svc.item_type(project, existing.type_key if existing else type_key)
+                if allowed_types is not None and t.key not in allowed_types:
+                    raise RowError("not_a_test_case", f"{existing.key} is not a test case" if existing
+                                   else f"type '{t.key}' is not a test case type")
                 field_values: dict[str, Any] = {}
                 for f in t.fields:
+                    if f.type == "diagram" or f.computed:
+                        continue
+                    if f.type == "steps":
+                        if f.key == steps_field and row.get("__steps__") is not None:
+                            field_values[f.key] = row["__steps__"]
+                        elif row.get(f.key):
+                            warnings.add("steps_ignored")
+                        continue
                     if f.key in row and row[f.key] != "":
                         val: Any = row[f.key]
                         if f.type in ("multienum", "tags"):
                             val = [v.strip() for v in val.split(",") if v.strip()]
                         field_values[f.key] = val
+                defs = {f.key: f for f in t.fields}
+                for fk, fv in (row.get("__fields__") or {}).items():
+                    _check_typed(defs.get(fk), fk, fv)
+                    field_values[fk] = fv
+                steps_before = len((existing.fields.get(steps_field) or []) if existing and steps_field else [])
                 if existing:
                     desc = row.get("description")
                     if desc is not None and text_key(desc) in (text_key(to_markdown(existing.description)),
@@ -204,7 +314,7 @@ def import_table(
                         applicability=row.get("applicability", items_svc._UNSET),
                     )
                     before = existing.version_no
-                    items_svc.update_item(db, project, actor, existing, change, change_note="CSV/Excel import")
+                    items_svc.update_item(db, project, actor, existing, change, change_note=change_note)
                     item = existing
                     action = "updated" if existing.version_no != before else "unchanged"
                 else:
@@ -212,21 +322,28 @@ def import_table(
                         db, project, actor, type_key=t.key, title=row.get("title", ""),
                         description=row.get("description", ""), fields=field_values,
                         applicability=row.get("applicability") or None, kind="import",
-                        change_note="CSV/Excel import",
+                        change_note=change_note,
                     )
                     action = "created"
                     if key:
                         created[key] = item
-                if row.get("parent"):
-                    pending_parents.append((idx, item, row["parent"].upper()))
+                parent_ref = row.get("parent") or (default_parent if action == "created" else None)
+                if parent_ref:
+                    pending_parents.append((idx, item, parent_ref.upper()))
                 for lk in link_keys:
                     if row.get(lk):
                         pending_links.append((idx, item, lk, [k.strip().upper() for k in row[lk].split(",") if k]))
+                for lk, targets in (row.get("__links__") or {}).items():
+                    if lk not in link_keys:
+                        raise ValidationFailed(f"unknown link type '{lk}'")
+                    if targets:
+                        pending_links.append((idx, item, lk, [str(k).strip().upper() for k in targets if k]))
                 results.append({"row": idx, "action": action, "key": item.key})
+                if steps_field and row.get("__steps__") is not None:
+                    results[-1]["steps"] = {"from": steps_before, "to": len(item.fields.get(steps_field) or [])}
                 by_row[idx] = results[-1]
             except DomainError as exc:
-                errors += 1
-                results.append({"row": idx, "action": "error", "error": exc.message, "details": exc.details})
+                fail(idx, exc, key or None)
 
         def resolve(ref: str) -> Item | None:
             if ref in created:
@@ -248,8 +365,7 @@ def import_table(
                     links_svc.create_link(db, project, actor, type_key=structural, source=parent, target=item)
                     linked(idx)
             except DomainError as exc:
-                errors += 1
-                results.append({"row": idx, "action": "error", "error": exc.message})
+                fail(idx, exc, item.key)
         for idx, item, lk, targets in pending_links:
             for ref in targets:
                 target = resolve(ref)
@@ -263,8 +379,7 @@ def import_table(
                         links_svc.create_link(db, project, actor, type_key=lk, source=item, target=target)
                         linked(idx)
                 except DomainError as exc:
-                    errors += 1
-                    results.append({"row": idx, "action": "error", "error": exc.message})
+                    fail(idx, exc, item.key)
         if dry_run or errors:
             savepoint.rollback()
         else:
@@ -277,5 +392,8 @@ def import_table(
         summary[r["action"]] = summary.get(r["action"], 0) + 1
     if links_created:
         summary["links"] = links_created
-    return {"dry_run": dry_run, "applied": not dry_run and errors == 0, "rows": len(rows), "summary": summary,
-            "results": results}
+    out = {"dry_run": dry_run, "applied": not dry_run and errors == 0, "rows": len(rows), "summary": summary,
+           "results": results}
+    if warnings:
+        out["warnings"] = sorted(warnings)
+    return out

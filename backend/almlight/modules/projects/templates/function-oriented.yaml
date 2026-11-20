@@ -24,6 +24,7 @@ description: >-
   building blocks.
 version: 1
 revision_scheme: letters
+category: general
 
 # Presentation only: pages left out of the navigation (docs/07-configuration-guide.md). Empty = every page is offered.
 hidden_pages: []

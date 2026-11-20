@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { useDebouncedValue } from "@mantine/hooks";
-import { Alert, Badge, Button, Card, FileInput, Group, Menu, Select, SimpleGrid, Stack, Table, Tabs, Text, TextInput } from "@mantine/core";
-import { IconChevronDown, IconPlus, IconUpload } from "@tabler/icons-react";
-import { useNavigate } from "react-router-dom";
-import { api } from "@/api/client";
-import { useFeatureModel, useMaturity, useProjectMutation, useTestRuns } from "@/api/hooks";
+import { Badge, Button, Card, Group, Menu, Select, SimpleGrid, Table, Tabs, Text, TextInput } from "@mantine/core";
+import { IconChevronDown, IconPlus } from "@tabler/icons-react";
+import { useFeatureModel, useMaturity, useTestRuns } from "@/api/hooks";
 import { ItemLink, MaturityDot, StateKeyBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
 import { RunExportMenu, RunProgressBar } from "@/components/RunParts";
 import { fmtRelative } from "@/lib/format";
+import { CaseExchange } from "./CaseExchange";
+import { CiImport } from "./CiImport";
 import { ItemFormModal } from "./ItemFormModal";
 import { useProjectCtx } from "./ProjectLayout";
 import { CreateRunFromTemplate, TemplatesTab, useTemplatesEnabled } from "./RunTemplates";
@@ -26,12 +26,14 @@ export function VerificationPage() {
           <Tabs.Tab value="runs" data-testid="tab-runs">{tx("Test runs")}</Tabs.Tab>
           {templates.type && <Tabs.Tab value="templates" data-testid="tab-templates">{tx("Templates")}</Tabs.Tab>}
           <Tabs.Tab value="maturity" data-testid="tab-maturity">{tx("Maturity")}</Tabs.Tab>
-          <Tabs.Tab value="ci">{tx("CI import")}</Tabs.Tab>
+          <Tabs.Tab value="ci" data-testid="tab-ci">{tx("CI import")}</Tabs.Tab>
+          <Tabs.Tab value="cases" data-testid="tab-cases">{tx("Test cases")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="runs">{runType && model.type(runType) ? <Runs runType={runType} /> : <Text c="dimmed">{tx("No test run type configured.")}</Text>}</Tabs.Panel>
         {templates.type && <Tabs.Panel value="templates"><TemplatesTab templateType={templates.type} /></Tabs.Panel>}
         <Tabs.Panel value="maturity"><Maturity /></Tabs.Panel>
         <Tabs.Panel value="ci"><CiImport /></Tabs.Panel>
+        <Tabs.Panel value="cases"><CaseExchange /></Tabs.Panel>
       </Tabs>
     </>
   );
@@ -151,48 +153,5 @@ function Maturity() {
         </Table>
       </Card>
     </>
-  );
-}
-
-function CiImport() {
-  const { key, can } = useProjectCtx();
-  const navigate = useNavigate();
-  const [file, setFile] = useState<File | null>(null);
-  const [build, setBuild] = useState("");
-  const [environment, setEnvironment] = useState("");
-  const [variant, setVariant] = useState("");
-  const [result, setResult] = useState<{ run: string; matched: number; unmatched: string[]; unmatched_total?: number; ambiguous?: string[]; summary: Record<string, number> } | null>(null);
-  const upload = useProjectMutation(key, () => {
-    const form = new FormData();
-    form.append("file", file!);
-    if (build) form.append("build", build);
-    if (environment) form.append("environment", environment);
-    if (variant) form.append("variant", variant);
-    return api.upload<{ run: string; matched: number; unmatched: string[]; unmatched_total?: number; ambiguous?: string[]; summary: Record<string, number> }>(`/projects/${key}/test-runs/import-junit`, form);
-  }, { success: (r) => tx("Created {run}", { run: r.run }), onSuccess: (r) => setResult(r) });
-  if (!can("contributor")) return <Text c="dimmed">{tx("Contributors can import CI results.")}</Text>;
-  return (
-    <Card withBorder maw={720}>
-      <Stack>
-        <Text size="sm">
-          {tx("Upload a JUnit XML report (the de-facto format of pytest, JUnit, CTest, GoogleTest, …). Results are matched to test cases by their")} <b>{tx("Automation ID")}</b> (<code>classname.name</code> {tx("or")} <code>name</code>{tx(") or by an item key in the test name, e.g.")} <code>test_TC-12_range</code>{tx(". CI pipelines can call the same endpoint with an API token.")}
-        </Text>
-        <FileInput label={tx("JUnit XML")} accept=".xml" value={file} onChange={setFile} leftSection={<IconUpload size={16} />} />
-        <Group grow>
-          <TextInput label={tx("Build / sample")} value={build} onChange={(e) => setBuild(e.currentTarget.value)} />
-          <TextInput label={tx("Environment")} value={environment} onChange={(e) => setEnvironment(e.currentTarget.value)} placeholder="CI" description={tx("Empty: taken from the file")} />
-          <TextInput label={tx("Variant key")} value={variant} onChange={(e) => setVariant(e.currentTarget.value)} placeholder={tx("VAR-1")} />
-        </Group>
-        <Group><Button onClick={() => upload.mutate(undefined)} disabled={!file} loading={upload.isPending}>{tx("Import")}</Button></Group>
-        {result && (
-          <Alert color={result.summary.failed || result.summary.blocked ? "orange" : "green"} title={tx("Test run {run}: {matched} result(s) imported", { run: result.run, matched: result.matched })}>
-            <Group gap={6} mb={4}>{Object.entries(result.summary).map(([k, v]) => <Badge key={k}>{k}: {v}</Badge>)}</Group>
-            {result.unmatched.length > 0 && <Text size="xs">{tx("Unmatched tests: {unmatched}{v}", { unmatched: result.unmatched.slice(0, 10).join(", "), v: (result.unmatched_total ?? result.unmatched.length) > 10 ? " …" : "" })}</Text>}
-            {!!result.ambiguous?.length && <Text size="xs">{tx("Ambiguous automation IDs (used by several test cases, not matched): {ids}", { ids: result.ambiguous.slice(0, 10).join(", ") })}</Text>}
-            <Button size="xs" variant="light" mt="xs" onClick={() => navigate(`/p/${key}/items/${result.run}?tab=records`)}>{tx("Open run")}</Button>
-          </Alert>
-        )}
-      </Stack>
-    </Card>
   );
 }

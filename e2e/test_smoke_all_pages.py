@@ -35,7 +35,7 @@ def test_all_pages_and_tabs_load_cleanly(page: Page, browser: Browser):
               "/p/DEMO/items/SYS-1", "/p/DEMO/items/SE-1", "/p/DEMO/items/TR-1", "/p/DEMO/items/CO-1",
               "/p/DEMO/documents", "/p/DEMO/documents/SPEC-2", "/p/DEMO/structure", "/p/DEMO/traceability",
               "/p/DEMO/changes", "/p/DEMO/verification", "/p/DEMO/variants", "/p/DEMO/baselines", "/p/DEMO/reports",
-              "/p/DEMO/activity", "/p/DEMO/settings", "/p/DEMO/risks", "/p/DEMO/plans", "/p/DEMO/plans?release=REL-1",
+              "/p/DEMO/activity", "/p/DEMO/settings", "/p/DEMO/risks", "/p/DEMO/matrices", "/p/DEMO/plans", "/p/DEMO/plans?release=REL-1",
               "/p/DEMO/structure?view=bom", "/p/DEMO/items/RSK-1", "/p/DEMO/items/REL-1", "/p/DEMO/items/TC-5",
               "/p/DEMO/items/SE-5", "/p/DEMO/boards", "/p/DEMO/timeline", "/p/DEMO/timesheet", "/p/DEMO/items/TSK-2",
               "/p/NOPE", "/no-such-page"]

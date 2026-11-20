@@ -21,6 +21,8 @@ A customer's information model is a **process template** — a YAML file in
 key: acme_se                 # [a-z][a-z0-9_]*
 label: ACME Systems Engineering
 revision_scheme: letters     # letters (A, B, …) | numbers (1, 2, …)
+category: general            # how the project picker groups the template: general | safety_security (default general)
+standards: []                # labels of the standards the template is oriented to, shown in the picker (at most 8, 60 characters)
 
 item_types:
   - key: system_requirement
@@ -43,6 +45,7 @@ item_types:
         options: [{key: low, label: Low}, {key: high, label: High}]
         classify: {field: effort_total, bands: [[0, low], [40, high]]}
       # types: string, text, integer, number, boolean, date, enum, multienum, tags, user, url, steps, keyvalue
+      # computed: formula (number), classify (enum from a number's bands) and matrix (enum from two enums), see 7.2.1
       # steps = ordered list of {step, expected} (test steps); formula: + - * / // % ( ), min, max, abs, round
       # keyvalue = ordered list of {key, value} (e.g. run parameters OS = Linux): at most 50 pairs, keys start with a
       #   letter (letters, digits, _ . -, 64 characters), unique per field; values are text of at most 200 characters
@@ -145,8 +148,8 @@ hidden_pages: [timesheet, boards]      # project pages left out of the menu (def
 
 `hidden_pages` keeps a project's menu to what its process needs. It names pages by their path segment under
 `/p/{key}/`: `activity`, `documents`, `structure`, `architecture`, `traceability`, `code`, `evidence`, `chains`,
-`shelf`, `changes`, `verification`, `risks`, `variants`, `baselines`, `connectors`, `plans`, `timeline`, `boards`,
-`timesheet`, `reports`. The dashboard, the items (every item page lives under them) and the settings (where the key is
+`shelf`, `changes`, `verification`, `risks`, `matrices`, `variants`, `baselines`, `connectors`, `plans`, `timeline`,
+`boards`, `timesheet`, `reports`. The dashboard, the items (every item page lives under them) and the settings (where the key is
 changed back) cannot be hidden; an unknown or repeated name is refused. A hidden page leaves the side menu and the app
 launcher, and the buttons that lead to it from the dashboard, Plans and Settings disappear. Its **address keeps
 working**, so a deep link — from a dashboard figure, a document view, a code reference or a search hit — still opens
@@ -184,6 +187,83 @@ in an approval should ask for more than the default: in the `function_oriented` 
 State categories: `draft`, `review`, `released`, `obsolete`, `open`, `in_progress`, `closed`. Flags:
 `frozen` locks content and owned links; `released` marks the released version and enables *Revise*;
 `implementation_open` (change orders) allows revising affected items under it.
+
+**Template category.** `category` (`general`, the default, or `safety_security`) and `standards` only affect the
+project picker: `GET /api/v1/templates` returns the templates in the user's language (the template's own
+`translations`), general ones first, and the picker groups them under *General* and *Safety & Security*. A project keeps
+working without either key (stored models lack them). The category is a label for choosing a template; it does not
+switch anything on in the engine. A template of the *Safety & Security* category carries a fixed note in the picker: it
+structures the work products of the standards and does not make a product compliant.
+
+### 7.2.1 Computed fields: formula, classify, matrix, scored options
+
+A computed field is calculated by the server on every save, in the order the fields are defined; input for it is
+ignored, forms show it read-only and update it while typing. An existing item is not recalculated when the model
+changes; it is refreshed when it is saved the next time (the rating matrices page counts such items as *stale*).
+
+| Kind | Result | Reads | Use for |
+|---|---|---|---|
+| `formula` | number | numbers, and enum fields whose options carry a score | sums, products, `max` of several ratings |
+| `classify` | enum | one number | bands (a score into a level) |
+| `matrix` | enum | two enum fields | a rating from a table (impact x feasibility -> risk value) |
+
+**Scored options.** An enum option may carry `value`. A formula that reads the enum field computes with the option's
+score, so a form offers a drop-down instead of a raw integer. A formula may read an enum only when **every** option
+has a score (the model is refused otherwise and names the options without one). The stored value stays the option key;
+a missing input, or an option that no longer exists, leaves the formula empty, so a missing factor shows "not rated"
+instead of a wrong number.
+
+**Matrix.** A matrix field is an enum whose value is looked up in a table by two other enum fields of the same item
+type:
+
+```yaml
+- key: impact_level                   # a number made an enum first: chain instead of putting bands in the matrix
+  label: Impact level
+  type: enum
+  options: [{key: negligible, label: Negligible}, {key: moderate, label: Moderate},
+            {key: major, label: Major}, {key: severe, label: Severe}]
+  classify: {field: impact_overall, bands: [[0, negligible], [1, moderate], [2, major], [3, severe]]}
+- key: risk_value
+  label: Risk value
+  type: enum
+  options:                            # results in ascending severity; the colours drive the heat map
+    - {key: r1, label: "1", color: gray}
+    - {key: r2, label: "2", color: green}
+    - {key: r3, label: "3", color: yellow}
+    - {key: r4, label: "4", color: orange}
+    - {key: r5, label: "5", color: red}
+  matrix:
+    rows: impact_level                # an enum field of the same type (computed ones must be defined EARLIER)
+    cols: attack_feasibility
+    after: residual_risk_value        # optional: the matrix field that shows the state after treatment (heat map)
+    table: &risk_table                # EXAMPLE per the organisation's risk policy; YAML anchors give reuse
+      negligible: {very_low: r1, low: r1, medium: r1, high: r1}
+      moderate:   {very_low: r1, low: r2, medium: r2, high: r3}
+      major:      {very_low: r1, low: r2, medium: r3, high: r4}
+      severe:     {very_low: r1, low: r3, medium: r4, high: r5}
+```
+
+Rules, each refused with a message that names the field and the cells when the model is saved
+(`PUT /projects/{k}/config`, template updates and project creation use the same check):
+
+- `matrix` only on an `enum` field, never together with `formula` or `classify`; `rows` and `cols` are two different
+  enum fields of the same type, not the field itself, and not a number, text or multi-select.
+- The table is **complete**: every row option x column option has a result, no unknown row or column keys, every result
+  is an option of the field. A "not applicable" cell is an explicit result option, never a hole. Removing an option a
+  table uses is refused.
+- Order: a computed axis (a classify field, or another matrix) must be defined before the matrix field. This also rules
+  out cycles. Input enums may be anywhere. The output of one matrix can be an axis of the next (chaining gives an N-
+  dimensional lookup, every intermediate rating stays a visible, queryable field).
+- At most 20 options per axis and 400 table cells.
+- Evaluation: no value for a missing input or an option that no longer exists (no error, the item is "not rated").
+  Filtering works on the stored option (`field.risk_value:r4`); sorting an enum field uses the **order of its
+  options**, so declare options in ascending severity.
+
+The calibration values of the shipped templates are examples per an organisation's policy; the organisation replaces
+them with its own. Settings → Information model shows each table as a read-only grid (*Rating tables*); the
+**Rating matrices** page (`/p/{key}/matrices`) shows, per matrix field, how many items sit in each cell, before and
+after treatment when `after` is set. The page appears when the model has at least one matrix field and can be hidden
+like the others (`hidden_pages: [matrices]`). Decision record: [ADR-0038](adr/0038-rating-matrices-scored-options-and-template-categories.md).
 
 ## 7.3 Guards and effects
 

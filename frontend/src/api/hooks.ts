@@ -14,7 +14,9 @@ import type {
   EvidenceView, ChainList, ChainDetail, Shelf, RunSummary, RunListRow, RunPage, BaselineChoice,
 } from "./types";
 import type { Repo } from "./types";
-import { tx } from "@/lib/i18n";
+import type { CaseImportReport, CiImportReport, ImportResultsReport } from "./types";
+import type { MatrixDetail, MatrixOverview } from "./types";
+import { locale, tx } from "@/lib/i18n";
 
 export const pk = (projectKey: string, ...rest: unknown[]) => ["p", projectKey, ...rest];
 
@@ -27,7 +29,7 @@ export function useProjects() {
 }
 
 export function useTemplates() {
-  return useQuery<TemplateInfo[]>({ queryKey: ["templates"], queryFn: () => api.get("/templates") });
+  return useQuery<TemplateInfo[]>({ queryKey: ["templates", locale()], queryFn: () => api.get("/templates") });
 }
 
 export function useProject(key: string) {
@@ -301,6 +303,37 @@ export function useProjectMutation<TVars, TResult = unknown>(
   });
 }
 
+// --- verification exchange: uploads are plain functions, the dialogs decide when a dry run or an apply happens ---------
+
+export function postImportResults(key: string, run: string, file: File, o: { dry_run: boolean; overwrite: boolean; skip_invalid: boolean }) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("dry_run", String(o.dry_run));
+  form.append("overwrite", String(o.overwrite));
+  form.append("skip_invalid", String(o.skip_invalid));
+  return api.upload<ImportResultsReport>(`/projects/${key}/test-runs/${run}/import-results`, form);
+}
+
+export function postCiImport(key: string, file: File, o: { dry_run: boolean; format: string; build?: string; environment?: string; variant?: string }) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("format", o.format || "auto");
+  form.append("dry_run", String(o.dry_run));
+  if (o.build) form.append("build", o.build);
+  if (o.environment) form.append("environment", o.environment);
+  if (o.variant) form.append("variant", o.variant);
+  return api.upload<CiImportReport>(`/projects/${key}/test-runs/import-ci`, form);
+}
+
+export function postCaseImport(key: string, file: File, o: { dry_run: boolean; default_type?: string | null; default_parent?: string | null }) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("dry_run", String(o.dry_run));
+  if (o.default_type) form.append("default_type", o.default_type);
+  if (o.default_parent) form.append("default_parent", o.default_parent);
+  return api.upload<CaseImportReport>(`/projects/${key}/test-cases/import`, form);
+}
+
 export const useItemBranches = itemQuery<BranchInfo[]>("branches", "/branches");
 
 export function useMergePreview(key: string, branchId: string | null) {
@@ -410,6 +443,19 @@ export function useSavedQueries(key: string, enabled = true) {
 
 export function useRisks(key: string) {
   return useQuery<RiskOverview>({ queryKey: pk(key, "risks"), queryFn: () => api.get(`/projects/${key}/risks`) });
+}
+
+/** The rating matrices (every matrix field of the information model) with their rated / unrated counts. */
+export function useMatrices(key: string, enabled = true) {
+  return useQuery<MatrixOverview>({ queryKey: pk(key, "matrices"), enabled, queryFn: () => api.get(`/projects/${key}/matrices`) });
+}
+
+/** One rating matrix with the item count per cell. */
+export function useMatrix(key: string, type: string | null, field: string | null, includeObsolete = false) {
+  return useQuery<MatrixDetail>({
+    queryKey: pk(key, "matrices", type, field, includeObsolete), enabled: !!type && !!field,
+    queryFn: () => api.get(`/projects/${key}/matrices/${type}/${field}${qs({ include_obsolete: includeObsolete ? "true" : undefined })}`),
+  });
 }
 
 export function useBom(key: string, rootKey: string | null, effective: string | null) {

@@ -99,6 +99,92 @@ run type has that field and the value is valid and at most 200 characters, and i
 unless one is typed in), and the run key is not adopted. The default title is `CI run <build>`
 with the build from the form or the file.
 
+### Other result formats: `import-ci`
+
+`import-junit` reads JUnit XML only and behaves exactly as described above (its 422 answers for an unreadable file or
+one without test cases now also carry `error.details.reason`, nothing else changed). `POST /test-runs/import-ci` reads the other formats a pipeline produces.
+Every format is parsed into one internal list of cases; matching, the severity merge, the adopted properties, the run
+that is created and the audit entry `testrun.imported` (now with the `format`) are the rules above, so a result lands
+on the same test case whichever tool wrote it.
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -F file=@TestResult.xml -F build=$CI_COMMIT_SHA -F environment=CI \
+  $ALM/projects/DEMO/test-runs/import-ci
+# what would happen, nothing is written
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@TestResult.xml -F dry_run=true $ALM/projects/DEMO/test-runs/import-ci
+```
+
+| `format` | File | Recognised by | One test is | Results |
+|---|---|---|---|---|
+| `junit` | JUnit XML (also what any tool with a JUnit reporter writes) | root `testsuites` / `testsuite` | `<testcase>` | as in the table above |
+| `testng` | `testng-results.xml` | root `testng-results` | `<test-method>` below `<class>`; configuration methods (`is-config="true"`) are not tests and are counted as `setup_teardown` | PASS, FAIL, SKIP; data-provider repeats merge by severity |
+| `nunit` | NUnit 3 (`<test-run>`) and 2.6 (`<test-results>`) | root `test-run` / `test-results` | `<test-case>` | 3: Passed, Failed, Skipped, Inconclusive (not run), Warning (passed, the warning is the comment), Failed with label Invalid or Cancelled is *blocked*. 2.6: Success; Failure and Error failed; NotRunnable and Cancelled blocked; Ignored, Skipped and `executed="False"` skipped; Inconclusive not run |
+| `xunit` | xUnit.net v2 and v1 | root `assemblies` / `assembly` | `<test>` | Pass, Fail, Skip (the format has no *blocked*) |
+| `trx` | VSTest `.trx` (`dotnet test --logger trx`) | root `TestRun` in the VisualStudio/TeamTest namespace | `UnitTestResult` joined to its test definition | Passed (also PassedButRunAborted, Completed); Failed, Error, Timeout failed; Aborted, Disconnected, NotRunnable blocked; NotExecuted skipped; Inconclusive, Pending, InProgress, Warning not run |
+| `robot` | Robot Framework `output.xml` | root `robot` | `<test>`; keywords, setup and teardown are ignored | PASS, FAIL, SKIP, NOT RUN |
+| `cucumber` | Cucumber JSON | a JSON array of features with `elements` and `uri` | a scenario (outline examples merge by severity); backgrounds are counted as `background` | derived from all steps: any failed or ambiguous step failed; else any undefined or pending step blocked; else all skipped skipped; else passed; no steps not run |
+| `behave` | behave `-f json` | features with `elements` and `location` but no `uri` | as Cucumber | as Cucumber; step durations are seconds, not nanoseconds |
+
+The `classname` of a case is the class (TestNG, NUnit, TRX, xUnit.net's `type`), the feature (Cucumber, behave) or the
+dotted path of the suites (Robot); the `name` is the method, scenario or test. Matching is the one of the JUnit
+import: the Automation ID as `classname.name`, then `name`, then (for NUnit, xUnit.net) the format's longer names such
+as the full name with its arguments, but never after an ambiguous id; then an item key in the name, the class name and,
+only if that found nothing, in the case's tags or trait values (Robot tags, Cucumber and behave tags written `@TC-12`,
+xUnit.net traits, the names of NUnit and TRX tests with parameters). A result string the format does not define is a
+*not run*, never a *passed*. `build` and `environment` are adopted from the NUnit 3 `property` elements and from the
+Robot suite metadata with those names; the other formats carry no properties. Names that match no test case are
+reported, never created.
+
+- **`format`** is `auto` (the default; empty counts as `auto`) or one of the keys above (case-insensitive). The content
+  decides, not the file name: XML by its root element, JSON by its shape; UTF-8 and UTF-16 byte-order marks are
+  accepted. A named format that the file contradicts is refused (`format_mismatch`), so a mistake in a pipeline
+  does not file results under the wrong reader. `nunit` covers both generations; the response says `nunit3` or `nunit2`.
+- **`title`, `environment`, `build`, `variant`** as for `import-junit`; the form always wins over the file.
+- **`dry_run`** is `false` by default, on purpose: this is the call a pipeline makes with a token, and `import-junit`
+  creates at once. `true`, `1`, `yes` or `on` previews; anything else imports. A preview runs the same parsing,
+  matching and field validation (an invalid title or field value is a 422 in both modes) and writes nothing: no run,
+  no records, no audit entry, no run key consumed. Without `dry_run=true` every call creates a **new** run; a run
+  with a not-run record is left in its initial state, as for JUnit.
+- The caller needs the contributor role.
+
+```json
+{"dry_run": false, "format": "nunit3", "run": "TR-9", "state": "completed", "cases": 214, "matched": 190,
+ "unmatched": ["Ns.Other.Test"], "unmatched_total": 24, "ambiguous": [], "summary": {"passed": 180, "failed": 10},
+ "ignored": {"setup_teardown": 4}, "preview": null}
+```
+
+The keys are always present. `cases` is the number of parsed cases, `matched` the number of distinct test cases that get a
+record (after the severity merge), `summary` the records per result (zero values absent), `ignored` what the format
+holds that is not a test (`setup_teardown`, `background`; an empty object when nothing was ignored). `unmatched`,
+`unmatched_total` and `ambiguous` are as for `import-junit`. In a preview `run` and `state` are `null` and `preview`
+lists up to 500 `{name, test_case, result}` entries, one per test case that would get a record, in file order;
+`matched` is the complete count. After an import `preview` is `null` and `state` is the run's state after the
+automatic close.
+
+**Limits.** A file is at most 20 MB. XML files may hold at most 500 000 elements and nest at most 100 levels deep
+(a file of empty elements would otherwise build millions of objects); entity declarations and external references are
+refused by the parser. A JSON result file may hold at most 1 000 000 objects and arrays; `NaN`, `Infinity`, huge numbers
+and nesting too deep are refused. Messages are cut to 2000 characters, names are cut to 200 only where they are
+reported, and control characters (NUL included) are removed from everything taken from the file. All refusals are 422;
+`error.details.reason` is the machine-readable cause, `error.message` follows the request language:
+
+| `reason` | When |
+|---|---|
+| `file_too_large` | more than 20 MB |
+| `unknown_format` | `auto` and the file is not recognised, or the `format` value does not exist (`details.supported` lists the formats) |
+| `format_mismatch` | the named format disagrees with the file (`details.detected`, `details.requested`) |
+| `not_xml`, `not_json` | `auto`, and the bytes start like XML or JSON but cannot be read (entity or DTD tricks, bad JSON) |
+| `not_<format>` | the named format cannot read the file: `not_junit`, `not_testng`, `not_nunit`, `not_xunit`, `not_trx`, `not_robot`, `not_cucumber`, `not_behave` |
+| `xml_too_complex`, `json_too_complex` | the element, depth or object caps above |
+| `no_cases` | a valid file with no test cases |
+| none | `validation_failed`: the project has no test run type, or `title`, `environment`, `build` or `variant` is invalid |
+
+Not supported: JUnit with an XML namespace; Cucumber message streams (NDJSON); the `before` and `after` hooks of Cucumber
+and behave as results; TestNG `testng-failed.xml`; data-driven TRX `InnerResults` as separate cases (they merge by test
+name); JUnit 5 Open Test Reporting, Allure, TAP and the result files of single test-management tools (their tools have a
+JUnit reporter or belong to a connector, [17](17-code-and-connectors.md)); zipped result archives; UTF-16 JSON.
+
 ## 9.4 GitHub
 
 *Settings → Integrations → GitHub* (manager): enable → copy endpoint and secret (shown once).
@@ -136,14 +222,18 @@ attempts. Deliveries are logged per webhook.
 
 | Format | Direction | Endpoint |
 |---|---|---|
-| CSV / Excel | export (optionally filtered like the item list: `q`, `state`, `link_type`/`link_dir`/`link_exists`, `planned_in`), import (dry run, all-or-nothing, update by key, parent and link columns) | `/projects/{k}/export.csv`, `/export.xlsx`, `POST /projects/{k}/import` |
+| CSV / Excel | export (optionally filtered like the item list: `q`, `state`, `link_type`/`link_dir`/`link_exists`, `planned_in`), import (dry run, all-or-nothing, update by key, parent and link columns). Text is formula-safe (a leading `= + - @`, tab or carriage return gets an apostrophe on export, which the import removes again). Test steps are written as numbered lines (`1. action → expected`) and a `steps` column is ignored on import with the warning `steps_ignored`; the real steps round trip is the test-case exchange below. Error rows carry `code` and `key` | `/projects/{k}/export.csv`, `/export.xlsx`, `POST /projects/{k}/import` |
 | ReqIF 1.2 | export (project requirements or a specification sub-tree) | `/projects/{k}/reqif`, `/projects/{k}/items/{key}/reqif` |
 | Project archive (JSON) | export / import with history, links, baselines | `/projects/{k}/archive`, `POST /projects/import-archive` |
 | ReqIF 1.x | import with mapping (dry run by default, `.reqif` / `.reqifz`) | `POST /projects/{k}/import-reqif` |
 | Word / PDF | export of a document, live or from a baseline (`?baseline=<id>&fields=&links=`); Word in a customer template (`&template=<id>`) | `/projects/{k}/items/{key}/export.docx`, `/export.pdf` |
 | BOM | multi-level bill of materials as CSV/Excel (`?effective=YYYY-MM-DD`) | `/projects/{k}/items/{key}/bom.csv`, `/bom.xlsx` |
 | JUnit XML | import (creates a run), export of a test run | `POST /projects/{k}/test-runs/import-junit`, `GET /projects/{k}/test-runs/{run}/export-junit` |
-| Test run results | Excel, CSV, JSON (`ariadne-test-run/1`) | `GET /projects/{k}/test-runs/{run}/export.xlsx\|csv\|json` |
+| CI result formats | import (creates a run; TestNG, NUnit 3 and 2.6, xUnit.net, VSTest TRX, Robot Framework `output.xml`, Cucumber and behave JSON besides JUnit; format detected from the content; `dry_run` previews), see [9.3](#93-cicd-test-results) | `POST /projects/{k}/test-runs/import-ci` |
+| Test run results | Excel, CSV, JSON (`ariadne-test-run/1`); the Excel and JSON exports carry origin hashes for the offline round trip | `GET /projects/{k}/test-runs/{run}/export.xlsx\|csv\|json` |
+| Offline results import | the filled-in Excel, CSV or JSON export of a run goes back into the same run (dry run by default, conflicts reported, see [9.16](#916-test-runs-selection-pinning-metrics-exports-and-templates)) | `POST /projects/{k}/test-runs/{run}/import-results` |
+| Test run report | PDF with header, summary, results, findings, requirement coverage and a sign-off block | `GET /projects/{k}/test-runs/{run}/export.pdf?steps=failed\|all\|none` |
+| Test cases with steps | export and import as Excel (sheet `Test cases`), CSV or JSON (`ariadne-test-cases/1`); one row per step; dry run by default, all-or-nothing | `GET /projects/{k}/test-cases/export.xlsx\|csv\|json`, `POST /projects/{k}/test-cases/import` |
 
 ## 9.8 Reports and KPIs
 
@@ -246,6 +336,8 @@ curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/items/SE-10/attachmen
 | Test execution | `PATCH /projects/{k}/test-runs/{run}/records/{id}` (`result` or `step_results`, `comment`, `duration_ms`, `defect`; **partial**: only what is sent changes), `POST …/records/{id}/defect` (`step`, `title`, `description`; one per record) — see [9.16](#916-test-runs-selection-pinning-metrics-exports-and-templates) for selection, summary, exports and templates |
 | Function orientation | `GET/POST /projects/{k}/functional/evidence`, `GET …/functional/chains[/{key}]`, `GET …/functional/shelf` — read-only, see [21](21-function-orientation.md#216-the-api) |
 | Risks | `GET /projects/{k}/risks` — matrix before/after mitigation, register, summary |
+| Rating matrices | `GET /projects/{k}/matrices` — every `matrix` field of the model (`enabled`, per matrix: type, field, row and column axes with option colours, result options, table, `after`, `rated`, `unrated`); `GET /projects/{k}/matrices/{type}/{field}?include_obsolete=` — the same plus `cells` (`{row: {col: {count, keys}}}`, at most 25 keys per cell), `unrated` and `stale` (items whose stored rating differs from the current table). Read-only, viewer role, counts only the project's own items; an unknown type, field or a field that is no matrix answers 404 |
+| Process templates | `GET /templates` — the shipped templates in the user's language (`Accept-Language` or the saved language; the template's own `translations`): `key`, `label`, `description`, `category` (`general`, `safety_security`), `standards`, `item_types`; general templates first, then by label |
 | Plans | `GET /projects/{k}/plans`, `GET /projects/{k}/plans/{release}` — progress, status, burn-up, planned items; plan with `POST /links` (`planned_in`) |
 | BOM | `GET /projects/{k}/items/{key}/bom?effective=`, `/bom.csv`, `/bom.xlsx`, `GET /projects/{k}/items/{key}/where-used`; edit quantities with `PATCH /projects/{k}/links/{id}` (`attributes`) |
 | Files | `POST`/`DELETE …/attachments/{id}/checkout`, `POST …/attachments/{id}/revisions` (multipart `file`, `comment`), `GET …/attachments/{id}/history`, `GET …/attachments/{id}?inline=true` (images, PDF), `GET /checkouts/mine` |
@@ -332,7 +424,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/me
 | SysML v2 | `GET`/`PUT /projects/{k}/connectors/sysml/settings` (`base_url`, `project_id`, `token`; manager — returns the server's projects), `POST …/sysml/import` (`mapping`, `dry_run`, `refresh`) |
 
 All upload imports preview by default when `dry_run` is omitted (since 0.8 also for the CSV, ReqIF and Word
-round-trip imports — see the beta report).
+round-trip imports — see the beta report). The exceptions are the two CI result imports, which create a run at once
+(`import-junit`, and `import-ci` unless `dry_run=true` is sent, [9.3](#93-cicd-test-results)).
 
 ## 9.16 Test runs: selection, pinning, metrics, exports and templates
 
@@ -350,7 +443,11 @@ answer 423.
 | `POST /test-runs/{run}/records/remove` | `{record_ids}` → `{removed, refused: [{id, reason}], records}`; records with a result, step results or a defect are refused (`has_result`) |
 | `POST /test-runs/from-template` | Create a run from a run template; nothing is created if its rule cannot be applied |
 | `POST /test-run-templates/{tpl}/preview` | What the template's rule selects now |
-| `GET /test-runs/{run}/export.xlsx` · `.csv` · `.json` | Results as Excel (sheets Summary, Records, Steps, Requirements, Defects; `?steps=false` drops Steps), CSV (the Records sheet, UTF-8 with BOM) or JSON (`"format": "ariadne-test-run/1"`) |
+| `GET /test-runs/{run}/export.xlsx` · `.csv` · `.json` | Results as Excel (sheets Summary, Records, Steps, Requirements, Defects; `?steps=false` drops Steps), CSV (the Records sheet, UTF-8 with BOM) or JSON (`"format": "ariadne-test-run/1"`). The workbook is also the form of the offline execution: shaded input columns (Records `result`, `comment`, `duration_s`, `defect`; Steps `result`, `actual`, `comment`), list and number validation, and a hidden last sheet `_ariadne`; the JSON carries `records[].origin` |
+| `GET /test-runs/{run}/export.pdf?steps=failed\|all\|none` | The test report as PDF (viewer; `steps` default `failed`; language of the user) |
+| `POST /test-runs/{run}/import-results` | The filled-in export goes back into this run (contributor; multipart `file`, `dry_run` default true, `overwrite`, `skip_invalid`) |
+| `GET /test-cases/export.xlsx` · `.csv` · `.json` | Test cases with their steps, one row per step (viewer) |
+| `POST /test-cases/import` | Create and update test cases with their steps from such a file (contributor; multipart `file`, `dry_run` default true, `default_type`, `default_parent`) |
 | `GET /baselines?contains=KEY` | Baselines that hold a version of the item (e.g. a specification); `scope_is_document` marks those taken of that item |
 | `GET /items?ql=document:KEY` | Query field `document`: items contained in a document or section at any depth |
 
@@ -394,7 +491,175 @@ baseline, start}`: fields the template shares with a run are copied, `parameters
 `baseline` is an id, `"live"` (ignore the template's baseline) or omitted. A template item that is obsolete answers 423; a
 model without the template type or link answers 422.
 
-**Exports** neutralise text that a spreadsheet would calculate (leading `= + - @`, tab or carriage return gets a
-leading `'`); the JSON keeps the text unchanged. A run with more than 50 000 step rows is refused with 422 unless
-exported with `steps=false`. The older item and report Excel exports do not do this yet (a known
-follow-up).
+**Exports** neutralise text that a spreadsheet would calculate (a leading `= + - @`, tab or carriage return gets a
+leading `'`; text that already starts with apostrophes before such a character gets one more, so that the import can
+remove exactly one and give the text back unchanged); the JSON keeps the text unchanged. This holds for the run
+exports, the test-case exchange and the generic item export (`export.csv`, `export.xlsx`); the report, BOM and
+connector Excel exports do not do it yet (a known follow-up). A run with more than 50 000 step rows is refused with 422
+unless exported with `steps=false`.
+
+### Offline execution: `import-results`
+
+A tester exports the run (Excel, CSV or JSON), fills in `result` (`passed`, `failed`, `blocked`, `skipped`, `not_run`),
+`comment`, `duration_s` and `defect` on the Records sheet and, per step, `result`, `actual` and `comment` on the Steps
+sheet, and imports the file into the **same** run. Everything else in the file (title, executed by, verifies, ...) is
+informational and ignored; header names are case-insensitive and may come in any order. Rows are matched by **test case
+key** (the `test_case` column); no record id is involved, so a file can be sorted, filtered and copied.
+
+| Format | What is read |
+|---|---|
+| `.xlsx`, `.xlsm` | The sheets `Records` (required), `Steps` and the hidden `_ariadne` (run identity and origin hashes) |
+| `.csv`, `.txt` | Delimiter `;`, `,` or tab, found from the header line; UTF-8 (with or without BOM), else Windows-1252 (what German Excel writes); a decimal comma in `duration_s`. A CSV has no steps and no origin |
+| `.json` | The run's JSON export (`format`, `project.key` and `run.key` are checked); per record `steps[]` and `origin` |
+
+Form fields: `file`, `dry_run` (default **true**), `overwrite` (default false) and `skip_invalid` (default false).
+The extension and the content (`PK` magic, a leading `{`) are checked. The caller needs the contributor role, like
+`PATCH records/{id}`, which can overwrite results as well. The request locks the run first: a completed or aborted run
+answers 423 (also for a preview), and a result entered between preview and apply is seen as a conflict or an update,
+never silently overwritten.
+
+**What changed since the export.** The export records, per record, what each input field held (eight hex digits of a
+hash: `origin`). Per field the import compares three values: the file, the origin and the database. A field that is blank,
+equals the database or equals the origin (the tester did not touch it) is left alone; a field the tester changed and
+nobody changed meanwhile is updated; a field the tester changed and somebody else changed to another value is a
+conflict. Files without an origin (CSV, a hand-made workbook) are compared two-way: a file value that differs from a
+database value that already holds evidence is a conflict, `not_run` over a result included. The hashes only choose
+between "conflict" and "update"; they never authorise anything.
+
+| Row `status` | Meaning | Applied |
+|---|---|---|
+| `update` | the file changes at least one field, no conflict | yes |
+| `unchanged` | every statement is blank, equals the database or equals the origin | - |
+| `conflict` | see above; the field names are in `conflicts` | only with `overwrite=true` (then `update` with `overwritten: true`); the whole row is held back, not field by field |
+| `error` | cannot be applied, see `code` | never; blocks the import unless `skip_invalid=true` |
+
+A blank cell, an absent key or `null` is **no statement**: a file never clears a comment, a duration or a defect
+(`not_run` is a statement and resets a result). If step results change and the result does not, the result is derived
+from the steps, as in the UI; a result the tester changed wins even when it contradicts the steps (row warning
+`result_contradicts_steps`). A result entered after the export that the file does not touch keeps its value and its
+executor when the file changes steps. Steps are compared as one field and their numbers must be 1 to n. The **importing
+user is always the executor** and the time is the import time; the file cannot name a tester or a time, and the run's
+state is not changed.
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@TR-4.xlsx $ALM/projects/DEMO/test-runs/TR-4/import-results            # preview
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@TR-4.xlsx -F dry_run=false $ALM/projects/DEMO/test-runs/TR-4/import-results
+```
+
+```json
+{"dry_run": true, "applied": false, "format": "xlsx", "run": "TR-4", "run_verified": true, "origin_checked": true,
+ "rows": 120, "counts": {"error": 7, "conflict": 3, "update": 40, "unchanged": 70}, "will_apply": 40, "blocked": true,
+ "warnings": [], "truncated": false,
+ "results": [
+  {"row": 12, "test_case": "TC-77", "status": "error", "code": "unknown_case", "error": "TC-77 is not part of TR-4"},
+  {"row": 9, "test_case": "TC-11", "status": "conflict", "overwritten": false, "warnings": [], "conflicts": ["result"],
+   "changes": {"result": {"from": "passed", "to": "failed"}}},
+  {"row": 7, "test_case": "TC-9", "status": "update", "overwritten": false, "warnings": [],
+   "changes": {"result": {"from": "not_run", "to": "failed"}, "comment": {"from": null, "to": "19.2 mA"},
+               "duration_s": {"from": null, "to": 2.5}, "steps": {"from": 0, "to": 3, "changed": 3}}}]}
+```
+
+`row` is the row in the file (Excel: the sheet row; CSV: the record number with the header as 1; JSON: the 1-based index
+in `records`). `results` lists errors, conflicts, updates and unchanged rows, in that order and then by row, at most 1000
+(`truncated`); `counts` is complete. `will_apply` counts the rows with status `update`. `changes.steps` gives the number
+of steps with a result other than `not_run` before and after, and how many steps differ. `blocked` is true when there are
+errors and `skip_invalid` is not set: then nothing is written and `applied` is false even with `dry_run=false`.
+Otherwise `dry_run=false` writes everything in one transaction and adds `applied_count` (records written) and `records`
+(the refreshed list of the run). Importing the same file again gives only `unchanged` rows.
+
+The top-level `warnings` are codes: `run_not_verified` (the file does not name project and run: CSV, hand-made
+workbook; `run_verified` is the fact behind it), `no_origin` (two-way compare; `origin_checked`) and `steps_ignored`
+(Steps rows of test cases that have no Records row). A file that names another run or project is refused. Row errors
+(`status: "error"`, `code`):
+
+| `code` | Cause |
+|---|---|
+| `missing_key`, `duplicate_row` | the row has no key; the key occurs twice (every row of it is refused, none "wins") |
+| `unknown_case`, `case_deleted` | not a record of this run (another project's key included); the test case was deleted |
+| `version_mismatch` | the row proposes a change but its `tested_version` is not the version the record executes now (the case was edited or pinned since the export); export again |
+| `invalid_result`, `invalid_step_result`, `invalid_duration` | not one of the five results; not a number of seconds, negative or more than 2^31-1 ms |
+| `unknown_defect`, `not_a_defect` | no such item in this project; the item is not the model's defect type |
+| `step_count_mismatch` | the steps in the file are not the steps of the executed version (or not numbered 1 to n) |
+| `too_long` | comment over 5000 characters, step actual over 5000, step comment over 2000 (refused, not cut) |
+
+Whole-file refusals are 422 with `error.details.reason`: `file_too_large` (over 20 MB), `unreadable_file` (not a valid
+zip, JSON or CSV, a zip bomb, a `DOCTYPE` in a workbook part, `NaN` in JSON), `wrong_format` (extension, content, the
+JSON `format`, no Records sheet), `run_mismatch` (`details.file` and `details.expected` name project and run of both
+sides), `missing_column` (no `test_case`), `no_importable_columns`, `too_many_rows` (over 5000 rows). The audit trail
+gets one `testrun.results_imported` entry (importer, file name, SHA-256 of the file, format, counts, the first 200 keys,
+the previous values of rows that were overwritten) and, from the normal writer, one `testrun.result` entry per record
+written. Nothing is audited when nothing was applied. Measured on a test installation with every row changed and the
+audit chain verified afterwards: 1000 rows previewed in 0.2 to 0.3 s and applied in 2.2 to 3.0 s; 5000 rows in 0.8 s and 10.6 s.
+
+### Test cases with steps: `test-cases/export` and `test-cases/import`
+
+The layout has one row per step. Header, in this order: `key`, `type`, `title`, `state`, `version`, `owner`,
+`description`, `applicability`, `parent` (the same first nine columns as the generic export), the custom fields of the
+model's test case types (model order; steps and diagram fields left out), the outgoing non-structural link types allowed
+from a test case type, then `step_no`, `step_action`, `step_expected`. The step columns exist only when the model binds a
+steps field to a test case type (`semantics.test_steps_field`); the test case types are `semantics.test_case_types`.
+The export repeats `key` on every row of a case and leaves the other case cells empty on follow-on rows, so sorting and
+filtering in Excel keep the steps attached; a case without steps is one row with empty step cells. The workbook
+(sheet `Test cases`) has a frozen header, the first row of each case in bold and drop-down lists for the type and for
+enum fields. Rich text travels as Markdown, as in the generic export.
+
+```csv
+key,type,title,state,version,owner,description,applicability,parent,test_level,verifies,step_no,step_action,step_expected
+TC-12,test_case,Pressure range,approved,B.2,alex,Checks the range,,SPEC-3,system,SYS-8,1,Apply 0 bar,Reading 0.0 bar
+TC-12,,,,,,,,,,,2,Apply 10 bar,Reading 10.0 bar +/- 0.1
+```
+
+**Export** (`GET /test-cases/export.xlsx|.csv|.json`, viewer). Without a filter all test cases are exported by key.
+Filters: `document` (key of a document or structure root, any depth, in document order), `keys` (repeatable; wins over
+`document`), `type`, `state` (both repeatable), `q`, `ql`, `cond` (JSON) and `include_obsolete` (default false); they are the
+item list's parameters and narrow `keys` or `document` as well. A key of another project is 404, a key that is no test
+case 422. 422 with `details.reason` `too_large` (over 20 000 cases or 50 000 step rows) or `no_test_case_type`. The files
+are called `{PROJECT}-test-cases.xlsx|csv|json`. The JSON is
+`{"format": "ariadne-test-cases/1", "exported_at", "project", "cases": [{key, type, title, description (Markdown), state,
+version, applicability, parent, fields, steps: [{step, expected}], links}]}`.
+
+**Import** (`POST /test-cases/import`, contributor): `file` (`.xlsx`, `.csv`, `.json`; `.xlsm` and `.txt` are read as
+Excel and CSV), `dry_run` (default **true**), `default_type` (optional when the model has one test case type) and
+`default_parent` (key of a document or heading below which *created* cases go; an unknown key is 404 for the request).
+Everything is applied in one transaction or nothing is.
+
+- **Grouping.** A row with a `key` belongs to that key's case, wherever it stands. A row without key but with a `title` is
+  a new case. A row with neither belongs to the case above it (the style other tools write); with none above it is
+  `orphan_step`. The case columns of all rows of a case are merged (first non-blank value; two different values are
+  `inconsistent_case_rows`). Steps are ordered by `step_no` when every step row has one (a duplicate is
+  `duplicate_step_no`), else by file order, and stored as 1 to n.
+- **Steps.** If the file has step columns, a case with only blank step cells gets *no* steps: deleting the step rows clears
+  them, and the preview shows `steps: 3 -> 0`. If it has no step columns (warning `steps_column_missing`) the steps stay as
+  they are. At most 300 steps; a step text over 5000 characters is a row error.
+- **Rules of the generic import.** An existing key of a test case updates it, a blank or unknown key creates one; `state`,
+  `version` and `owner` are read-only; a blank field cell leaves the field untouched, a blank `description` or
+  `applicability` clears it (leave the column out to keep it); link cells add missing links and never delete. Updates go
+  through the normal item service, so lifecycle, change control, suspect links, versions and audit apply: a frozen or
+  change-controlled case is a **row error** (`locked`), never bypassed. Export followed by import gives only `unchanged` rows.
+- **JSON differs on purpose.** An absent key leaves the field untouched, an explicit `null` clears it, `"steps": []`
+  clears the steps.
+
+```json
+{"dry_run": true, "applied": false, "format": "csv", "rows": 41, "cases": 12, "step_rows": 38,
+ "summary": {"created": 2, "updated": 6, "unchanged": 4, "error": 0, "links": 2},
+ "warnings": ["steps_column_missing"],
+ "results": [{"row": 2, "action": "updated", "key": "TC-12", "steps": {"from": 2, "to": 3}},
+             {"row": 30, "action": "error", "key": "TC-20", "code": "locked", "error": "...", "details": {"item": "TC-20"}}]}
+```
+
+`row` is the first file row of the case; `action` is `created`, `updated`, `unchanged` or `error`; `steps` appears when
+the file has step data. `warnings`: `steps_column_missing`, `steps_ignored`. Row `code`s besides `locked`: `orphan_step`,
+`inconsistent_case_rows`, `duplicate_step_no`, `invalid_step`, `invalid_case` (a JSON entry that is no object),
+`not_a_test_case` (the key belongs to another item type), `validation_failed` (field values, over 300 steps, an unknown
+parent or one that cannot contain a test case) and `conflict`. Whole-file 422 `details.reason`: `file_too_large`,
+`unreadable_file`, `wrong_format`, `too_many_rows` (over 20 000 cases or 50 000 rows), `missing_column` (neither `key`
+nor `title`) and `no_test_case_type`.
+
+### Limits of the exchange
+
+One module holds them: a file of these three kinds (offline results, test cases, CI results) is at most 20 MB (the
+generic item import keeps 50 MB, attachments `ALMLIGHT_MAX_UPLOAD_MB`); 5000 rows per results import; 20 000 cases and
+50 000 step rows per test-case file; for CI files the caps in [9.3](#93-cicd-test-results). An Excel file is refused
+when it has more than 200 parts, unpacks to more than 200 MB or compresses better than 200 to 1; a sheet counts as
+finished after 1000 empty rows (a small file can declare a million rows), and workbooks are read as cached values, so a
+formula in a cell is never evaluated. Uploads are not rate limited (only the sign-in is).

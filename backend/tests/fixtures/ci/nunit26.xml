@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<test-results name="sensor.dll" total="4" errors="0" failures="1" not-run="1" ignored="1" date="2026-01-01" time="10:00:00">
+  <test-suite type="Assembly" name="sensor.dll" executed="True" result="Failure" time="0.5">
+    <results>
+      <test-suite type="Namespace" name="Sensor" executed="True" result="Failure" time="0.5">
+        <results>
+          <test-case name="Sensor.Range.FullScale" executed="True" result="Success" success="True" time="0.120" asserts="1"/>
+          <test-case name="Sensor.Output.Test_TC-2_CurrentLoop" executed="True" result="Failure" success="False" time="0.300" asserts="1">
+            <failure>
+              <message><![CDATA[expected 20.0 mA, got 19.2 mA]]></message>
+              <stack-trace><![CDATA[at Sensor.Output.Test_TC-2_CurrentLoop()]]></stack-trace>
+            </failure>
+          </test-case>
+          <test-case name="Sensor.Output.Test_TC-3_Offset" executed="False" result="Ignored">
+            <reason>
+              <message><![CDATA[no rig]]></message>
+            </reason>
+          </test-case>
+          <test-case name="Sensor.Other.Unmapped" executed="True" result="Success" success="True" time="0.001" asserts="0"/>
+        </results>
+      </test-suite>
+    </results>
+  </test-suite>
+</test-results>

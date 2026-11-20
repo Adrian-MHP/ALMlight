@@ -9,11 +9,13 @@ import { Link } from "react-router-dom";
 import { api, downloadUrl } from "@/api/client";
 import { useDirectory, useIntegrations, useMembers, useProjectMutation, useRecycleBin, useTemplateUpdates } from "@/api/hooks";
 import type { ImportResult, Role } from "@/api/types";
+import { MatrixGrid } from "@/components/MatrixGrid";
 import { PageHeader } from "@/components/PageHeader";
 import { RepoList } from "@/components/RepoList";
 import { CATEGORY_LABELS, stateColor } from "@/lib/model";
 import { useProjectCtx } from "./ProjectLayout";
 import { ReqifImport } from "./ReqifImport";
+import { warningText } from "./item/ImportResultsDialog";
 import { WordTemplates } from "./WordTemplates";
 import { decimalSep, intlLocale, tx } from "@/lib/i18n";
 
@@ -110,6 +112,36 @@ function Members() {
   );
 }
 
+/** Read-only view of the model's rating tables (matrix fields), so a reviewer can check the policy they encode. */
+function RatingTables() {
+  const { model } = useProjectCtx();
+  const tables = model.config.item_types.flatMap((t) => t.fields.filter((f) => f.matrix).map((f) => ({ t, f, m: f.matrix! })));
+  if (!tables.length) return null;
+  const axis = (typeKey: string, fieldKey: string) => {
+    const f = model.field(typeKey, fieldKey);
+    return { field: fieldKey, label: f?.label ?? fieldKey, options: (f?.options ?? []).map((o) => ({ key: o.key, label: o.label, color: o.color })) };
+  };
+  return (
+    <>
+      <Title order={5}>{tx("Rating tables")}</Title>
+      <Text size="sm" c="dimmed">{tx("Ratings the system computes from two other ratings. Read-only here; a manager changes a table in the JSON of the information model.")}</Text>
+      <SimpleGrid cols={{ base: 1, md: 2 }} data-testid="rating-tables">
+        {tables.map(({ t, f, m }) => (
+          <Card key={`${t.key}.${f.key}`} withBorder padding="sm" data-testid={`rating-table-${t.key}-${f.key}`}>
+            <Group justify="space-between" mb="xs">
+              <Text fw={600}>{t.label}: {f.label}</Text>
+              <Badge size="xs" variant="light" color="gray">{tx("{rows} × {cols}", { rows: axis(t.key, m.rows).label, cols: axis(t.key, m.cols).label })}</Badge>
+            </Group>
+            <MatrixGrid field={`${t.key}-${f.key}`} rows={axis(t.key, m.rows)} cols={axis(t.key, m.cols)}
+              results={f.options.map((o) => ({ key: o.key, label: o.label, color: o.color }))} table={m.table} />
+            {f.help && <Text size="xs" c="dimmed" mt="xs" data-testid={`rating-table-help-${t.key}-${f.key}`}>{f.help}</Text>}
+          </Card>
+        ))}
+      </SimpleGrid>
+    </>
+  );
+}
+
 function InformationModel() {
   const { key, model, can, project } = useProjectCtx();
   const qc = useQueryClient();
@@ -139,6 +171,7 @@ function InformationModel() {
           </Card>
         ))}
       </SimpleGrid>
+      <RatingTables />
       <Title order={5}>{tx("Link types")}</Title>
       <Card withBorder padding={0}>
         <Table>
@@ -297,6 +330,7 @@ function ImportExport() {
           <Anchor href={downloadUrl(`/projects/${key}/export.csv`)}><Group gap={6}><IconDownload size={16} />{tx("All items as CSV")}</Group></Anchor>
           <Anchor href={downloadUrl(`/projects/${key}/reqif`)}><Group gap={6}><IconDownload size={16} />{tx("Requirements as ReqIF 1.2 (DOORS, Polarion, codebeamer, OEM portals)")}</Group></Anchor>
           <Text size="xs" c="dimmed">{tx("Documents: Word and PDF export from the document view (live or from a baseline), Word also in your corporate template.")}</Text>
+          <Text size="xs" c="dimmed" data-testid="io-verification-hint">{tx("Test cases with their steps, offline results of a test run and CI result files are exchanged under Verification and in the run's Records tab.")}</Text>
           {can("manager") && <Anchor href={downloadUrl(`/projects/${key}/archive`)}><Group gap={6}><IconDownload size={16} />{tx("Full project archive (JSON with history, links, baselines)")}</Group></Anchor>}
         </Stack>
       </Card>
@@ -317,6 +351,9 @@ function ImportExport() {
             {preview && (
               <Alert color={preview.summary.error ? "red" : preview.applied ? "green" : "blue"} title={preview.applied ? tx("Applied") : preview.dry_run ? tx("Dry run") : tx("Not applied")}>
                 <Group gap={4} mb={4}>{Object.entries(preview.summary).map(([k, v]) => <Badge key={k} size="sm">{k}: {v}</Badge>)}</Group>
+                {(preview.warnings ?? []).map((w) => <Text key={w} size="xs" data-testid={`import-warning-${w}`}>{w === "steps_ignored"
+                  ? tx("The steps column was ignored: test steps are exchanged under Verification, tab Test cases.")
+                  : warningText(w, preview.rows_after_gap_not_read)}</Text>)}
                 {preview.results.filter((r) => r.action === "error").slice(0, 20).map((r, i) => <Text key={i} size="xs">{tx("Row {row}: {error}", { row: r.row, error: r.error })}</Text>)}
               </Alert>
             )}

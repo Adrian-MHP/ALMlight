@@ -61,13 +61,52 @@ export function evalFormula(expr: string, values: Record<string, unknown>): numb
   }
 }
 
-/** The values with every formula and classification field recomputed, in definition order. */
-export function withComputed(defs: FieldDef[], values: Record<string, unknown>): Record<string, unknown> {
-  if (!defs.some((d) => d.formula || d.classify)) return values;
-  const out: Record<string, unknown> = { ...values };
+/** A field whose value the server computes (formula, classification or matrix): shown read-only, never sent. */
+export function isComputed(d: FieldDef | undefined | null): boolean {
+  return !!(d && (d.formula || d.classify || d.matrix));
+}
+
+/** Per enum field whose options all carry a score: option key -> score (what a formula computes with). */
+function scoreTables(defs: FieldDef[]): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {};
   for (const d of defs) {
-    if (d.formula) {
-      const v = evalFormula(d.formula, out);
+    if (d.type === "enum" && d.options.length && d.options.every((o) => typeof o.value === "number")) {
+      out[d.key] = Object.fromEntries(d.options.map((o) => [o.key, o.value as number]));
+    }
+  }
+  return out;
+}
+
+/** The values with every scored enum replaced by its option's score (an unknown option counts as not rated). */
+function numericView(scores: Record<string, Record<string, number>>, values: Record<string, unknown>): Record<string, unknown> {
+  const keys = Object.keys(scores);
+  if (!keys.length) return values;
+  const view = { ...values };
+  for (const k of keys) {
+    if (k in view) {
+      const v = view[k];
+      if (typeof v === "string" && Object.prototype.hasOwnProperty.call(scores[k], v)) view[k] = scores[k][v];
+      else delete view[k];
+    }
+  }
+  return view;
+}
+
+/** The values with every formula, classification and matrix field recomputed, in definition order. */
+export function withComputed(defs: FieldDef[], values: Record<string, unknown>): Record<string, unknown> {
+  if (!defs.some(isComputed)) return values;
+  const out: Record<string, unknown> = { ...values };
+  const scores = scoreTables(defs);
+  for (const d of defs) {
+    if (d.matrix) {
+      const row = out[d.matrix.rows], col = out[d.matrix.cols];
+      const own = (o: object | undefined, k: string) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+      const cells = typeof row === "string" && own(d.matrix.table, row) ? d.matrix.table[row] : undefined;
+      const result = typeof col === "string" && cells && own(cells, col) ? cells[col] : undefined;
+      if (result === undefined || !d.options.some((o) => o.key === result)) delete out[d.key];
+      else out[d.key] = result;
+    } else if (d.formula) {
+      const v = evalFormula(d.formula, numericView(scores, out));
       if (v === null) delete out[d.key];
       else out[d.key] = d.type === "integer" ? Math.round(v) : Math.round(v * 1e6) / 1e6;
     } else if (d.classify) {

@@ -50,9 +50,11 @@ function localized(config: ProjectConfig): ProjectConfig {
   };
 }
 
-export interface FunctionViews { evidence: boolean; chains: boolean; shelf: boolean }
+/** Views a project's information model switches on by what it contains: the function-orientation views, and the rating
+ *  matrices page (offered when some field is a matrix). */
+export interface FunctionViews { evidence: boolean; chains: boolean; shelf: boolean; matrices: boolean }
 
-/** Which function-orientation views a project's information model binds (evidence reuse, chains, the shelf). */
+/** Which model-driven views a project's information model offers (evidence reuse, chains, the shelf, rating matrices). */
 export function functionViews(config: ProjectConfig): FunctionViews {
   const sem = config.semantics;
   const type = (k: string | null | undefined) => !!k && config.item_types.some((t) => t.key === k);
@@ -61,6 +63,7 @@ export function functionViews(config: ProjectConfig): FunctionViews {
     chains: type(sem.chain_type) && link(sem.chain_step_link),
     evidence: (sem.evidence_types ?? []).some(type) && (sem.compliance_types ?? []).some(type) && link(sem.evidence_link),
     shelf: link(sem.shelf_link),
+    matrices: config.item_types.some((t) => t.fields.some((f) => !!f.matrix)),
   };
 }
 

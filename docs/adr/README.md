@@ -39,5 +39,8 @@
 | [0035](0035-diagrams-as-views-over-the-model.md) | Architecture diagrams are views over the project's own model, not a second notation | accepted |
 | [0036](0036-function-orientation-as-views.md) | Functional chains, evidence per configuration and the shelf are views bound by semantics | accepted |
 | [0037](0037-test-run-selection-pinning-and-templates.md) | Test runs: selection sources, version pinning and run templates as item types | accepted |
+| [0038](0038-rating-matrices-scored-options-and-template-categories.md) | Rating matrices as computed lookup fields, scored enum options and template categories | accepted |
+| [0039](0039-safety-and-security-template-family.md) | A family of safety and security process templates: standalone files, a union rule, no standard text, examples to calibrate | accepted |
+| [0040](0040-verification-exchange-formats.md) | Verification exchange: format adapters around one model, an offline round trip with origin hashes | accepted |
 
 Format: context → decision → consequences. New decisions get the next number; superseded ones stay with a note.

@@ -21,13 +21,15 @@ import io
 import re
 from typing import Any
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.errors import ValidationFailed
 from almlight.modules.connectors.base import ExtModel, ExtObject, ExtRelation, Suggestion, norm
 from almlight.modules.integrations.models import ExternalRef
+from almlight.modules.io import xlsx_safe
+from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
 from almlight.modules.projects.models import Project
@@ -73,16 +75,15 @@ FMEA = {
 ASIL_KEYS = {"qm": "qm", "a": "a", "b": "b", "c": "c", "d": "d"}
 
 
-def read_table(filename: str, content: bytes, columns: dict[str, list[str]]) -> tuple[list[dict[str, str]], list[str]]:
+def read_table(filename: str, content: bytes, columns: dict[str, list[str]], notes: dict[str, Any] | None = None
+               ) -> tuple[list[dict[str, str]], list[str]]:
     """Rows of the first sheet (or CSV) as canonical-column dicts; the header row is the first row in the first
     20 that matches at least three known column names. Returns (rows, unrecognised headers)."""
     if filename.lower().endswith((".xlsx", ".xlsm")) or content[:2] == b"PK":
-        try:
-            wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-        except Exception as exc:  # noqa: BLE001
-            raise ValidationFailed(f"Cannot read the Excel file: {exc}") from None
-        ws = wb.worksheets[0]
-        raw = [["" if v is None else str(v).strip() for v in row] for row in ws.iter_rows(values_only=True)]
+        # zip checks, a stop at a run of empty rows, a column cap, formula text unescaped (xlsx_safe)
+        wb = xlsx_safe.open_workbook(content)
+        sheet = xlsx_safe.sheet_rows(wb.worksheets[0], max_rows=50_000, notes=notes)
+        raw = [["" if v is None else str(v).strip() for v in row] for _, row in sheet]
     else:
         text = content.decode("utf-8-sig", "replace")
         try:
@@ -124,9 +125,19 @@ def computed_asil(s: int | None, e: int | None, c: int | None) -> str | None:
     return {10: "d", 9: "c", 8: "b", 7: "a"}.get(s + e + c, "qm")
 
 
+def _gap_warning(model: ExtModel, notes: dict[str, Any]) -> None:
+    """Say so when the sheet goes on behind a long run of empty rows that was not read."""
+    gap = notes.get(xlsx_safe.GAP_WARNING)
+    if gap:
+        model.warnings.append(f"Rows after row {gap['after_row']} were not read: the sheet goes on behind a long "
+                              f"run of empty rows (it declares {gap['sheet_rows']} rows)")
+
+
 def parse_hara(filename: str, content: bytes) -> ExtModel:
-    rows, unknown = read_table(filename, content, HARA)
+    notes: dict[str, Any] = {}
+    rows, unknown = read_table(filename, content, HARA, notes)
     model = ExtModel(system=SYSTEM, source=filename)
+    _gap_warning(model, notes)
     if unknown:
         model.warnings.append("Columns not taken over: " + ", ".join(unknown[:12]))
     goals: dict[str, ExtObject] = {}
@@ -169,8 +180,10 @@ def _num(v: str | None, top: int = 10) -> int | None:
 
 
 def parse_fmea(filename: str, content: bytes) -> ExtModel:
-    rows, unknown = read_table(filename, content, FMEA)
+    notes: dict[str, Any] = {}
+    rows, unknown = read_table(filename, content, FMEA, notes)
     model = ExtModel(system=SYSTEM, source=filename)
+    _gap_warning(model, notes)
     if unknown:
         model.warnings.append("Columns not taken over: " + ", ".join(unknown[:12]))
     for n, r in enumerate(rows, start=1):
@@ -191,7 +204,8 @@ def parse_fmea(filename: str, content: bytes) -> ExtModel:
 
 def suggestion(project: Project, model: ExtModel) -> Suggestion:
     s = Suggestion(types={"Hazardous event": "hazard" if project.model.item_type("hazard") else "risk",
-                          "Safety goal": "system_requirement", "Failure mode": "risk"},
+                          "Safety goal": "safety_goal" if project.model.item_type("safety_goal")
+                          else "system_requirement", "Failure mode": "risk"},
                    relations={"mitigated by": "mitigated_by"})
     return s
 
@@ -218,7 +232,7 @@ def _xlsx(headers: list[str], rows: list[list[Any]], title: str) -> bytes:
     ws.title = title
     ws.append(headers)
     for r in rows:
-        ws.append(r)
+        ws.append([escape_cell(c) for c in r])  # text from items never becomes a formula
     for i, h in enumerate(headers, start=1):
         ws.column_dimensions[ws.cell(1, i).column_letter].width = max(12, min(48, len(h) + 4))
     buf = io.BytesIO()

@@ -42,6 +42,10 @@ export interface TemplateInfo {
   label: string;
   description: string | null;
   item_types: string[];
+  /** How the template is grouped in the picker; "general" when the server does not say. */
+  category?: "general" | "safety_security";
+  /** The standards the template is oriented to (free labels). */
+  standards?: string[];
 }
 
 // --- information model ---------------------------------------------------------------------
@@ -57,6 +61,16 @@ export interface EnumOption {
   key: string;
   label: string;
   color?: string | null;
+  /** The score of the option; a formula that reads the enum field computes with it. */
+  value?: number | null;
+}
+
+/** A computed enum: the result is `table[row option][column option]` of two enum fields of the same type. */
+export interface MatrixDef {
+  rows: string;
+  cols: string;
+  table: Record<string, Record<string, string>>;
+  after?: string | null;
 }
 
 export interface FieldDef {
@@ -72,6 +86,7 @@ export interface FieldDef {
   max?: number | null;
   formula?: string | null;
   classify?: { field: string; bands: [number, string][] } | null;
+  matrix?: MatrixDef | null;
 }
 
 export interface TestStep { step: string; expected: string }
@@ -705,6 +720,74 @@ export interface ImportResult {
   rows: number;
   summary: Record<string, number>;
   results: { row: number; action: string; key?: string; error?: string }[];
+  warnings?: string[];
+  rows_after_gap_not_read?: GapNote;
+}
+
+/** Detail of the warning `rows_after_gap_not_read`: an Excel import stopped after a gap of empty rows. */
+export interface GapNote { after_row: number; sheet_rows: number; sheet?: string }
+
+// --- verification exchange (offline results, CI formats, test-case exchange) -------------------------------------------
+
+export type ImportRowStatus = "update" | "unchanged" | "conflict" | "error";
+
+export interface ImportResultsRow {
+  row: number;
+  test_case: string | null;
+  status: ImportRowStatus;
+  code?: string;
+  error?: string;
+  overwritten?: boolean;
+  warnings?: string[];
+  conflicts?: string[];
+  changes?: Record<string, { from: unknown; to: unknown; changed?: number }>;
+}
+
+export interface ImportResultsReport {
+  dry_run: boolean;
+  applied: boolean;
+  format: string;
+  run: string;
+  run_verified: boolean;
+  origin_checked: boolean;
+  rows: number;
+  counts: Partial<Record<ImportRowStatus, number>>;
+  will_apply: number;
+  blocked: boolean;
+  warnings: string[];
+  truncated: boolean;
+  results: ImportResultsRow[];
+  rows_after_gap_not_read?: GapNote;
+  applied_count?: number;
+}
+
+export interface CiImportReport {
+  dry_run: boolean;
+  format: string;
+  run: string | null;
+  state: string | null;
+  cases: number;
+  matched: number;
+  unmatched: string[];
+  unmatched_total?: number;
+  ambiguous?: string[];
+  summary: Record<string, number>;
+  ignored?: Record<string, number>;
+  preview: { name: string; test_case: string | null; result: string }[] | null;
+}
+
+export interface CaseImportReport {
+  dry_run: boolean;
+  applied: boolean;
+  format: string;
+  rows: number;
+  cases: number;
+  step_rows: number;
+  summary: Record<string, number>;
+  warnings?: string[];
+  rows_after_gap_not_read?: GapNote;
+  results: { row: number; action: "created" | "updated" | "unchanged" | "error"; key?: string; code?: string; error?: string;
+    steps?: { from: number; to: number } }[];
 }
 
 export interface BranchInfo {
@@ -985,6 +1068,20 @@ export interface RiskOverview {
   risks?: RiskRow[];
   summary?: { total: number; high: number; medium: number; low: number; unrated: number; high_unmitigated: number;
     residual_high: number; accepted: number };
+}
+
+/** Rating matrices (heat maps of the model's matrix fields). */
+export interface MatrixOption { key: string; label: string; color?: string | null }
+export interface MatrixAxis { field: string; label: string; options: MatrixOption[] }
+export interface MatrixHead {
+  type: string; type_label: string; field: string; label: string; rows: MatrixAxis; cols: MatrixAxis; results: MatrixOption[];
+  table: Record<string, Record<string, string>>; after: string | null;
+}
+export interface MatrixSummary extends MatrixHead { rated: number; unrated: number }
+export interface MatrixOverview { enabled: boolean; matrices: MatrixSummary[] }
+export interface MatrixDetail extends MatrixHead {
+  cells: Record<string, Record<string, { count: number; keys: string[] }>>;
+  rated: number; unrated: number; stale: number; include_obsolete: boolean;
 }
 
 export interface BomRow {

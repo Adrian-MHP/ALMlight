@@ -16,6 +16,7 @@ description: >
   closed-loop change management, variants and maturity tracking.
 version: 7
 revision_scheme: letters
+category: general
 
 item_types:
   - key: specification

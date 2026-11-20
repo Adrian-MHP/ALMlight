@@ -66,6 +66,11 @@ Field definitions in the information model can now be calculated:
 - `formula`: arithmetic over other numeric fields (`+ - * / // %`, parentheses, `min`, `max`, `abs`, `round`).
   Formulas are validated when the model is saved (only known fields, no other functions or names).
 - `classify`: an enum value from the last band whose threshold is ≤ the value.
+- `matrix`: an enum value looked up in a complete table by two other enum fields (a risk value from impact and
+  feasibility); an enum option may carry a `value` (a score) that formulas read, so a rating is picked from a drop-down.
+  Computed fields chain (formula → classify → matrix → matrix). Reference, rules and the YAML:
+  [chapter 7, 7.2.1](07-configuration-guide.md#721-computed-fields-formula-classify-matrix-scored-options). Enum fields
+  now sort by the order of their options.
 - `min` / `max`: limits for numbers, enforced by the API with a clear message.
 - Computed values are recalculated on every save; input for them is ignored. Forms show them read-only and update
   them **while typing**.
@@ -102,6 +107,56 @@ Field definitions in the information model can now be calculated:
   rule once and links the run to the template, so the runs of a template form a group.
 - **Verification status** counts the latest result **on the test case's current version**; a later result on an older
   version only counts when there is none on the current one, and then reads as *retest*.
+
+### Executing offline
+
+Testers do not always have access to the server. The run's Excel export is a form: the Records sheet has shaded
+columns for the result, comment, duration (seconds) and defect, the Steps sheet for the result, actual result and
+comment of each step, with list and number validation. The tester fills it in and the file is imported into the **same
+run** ([ADR-0040](adr/0040-verification-exchange-formats.md); the endpoint, the compare rules and the error codes are in
+[9.16](09-api-and-integrations.md#916-test-runs-selection-pinning-metrics-exports-and-templates)). CSV and JSON exports
+work too, a CSV without steps.
+
+- **Matching by test case key.** The key is what the tester sees and what survives sorting, filtering and copying; the
+  file carries no hidden record id. A key that is not a record of this run, or a file from another run or project, is
+  refused.
+- **Preview first.** The import shows per test case what would change (`update`), what is already in the database or
+  untouched (`unchanged`), what is in conflict and what is an error. Nothing is written until the import is repeated
+  with `dry_run=false`.
+- **Stale files are caught.** The export remembers what every input field held when it was exported. If the tester
+  changed a field and a colleague entered something else for it online in the meantime, the row is a **conflict**: it
+  stays as it is in the run unless the import is asked to overwrite, and the audit entry then keeps the previous
+  values. A field the tester did not touch is never written, so an old file with untouched cells cannot undo online
+  work. CSV files and hand-made workbooks have no such memory and are compared with the current state only, more
+  strictly.
+- **Errors block, conflicts do not.** A typo (an unknown result, a negative duration, a defect that is not a problem
+  report, a case edited since the export) refuses the whole file, unless the import is told to apply the valid rows;
+  nothing is half-applied.
+- **Evidence rules stay.** Results are written by the same code as in the UI: frozen runs refuse (also for a preview),
+  step results are validated against the executed version, a pinned record stays pinned. A blank cell is no statement
+  and never clears a comment, a duration or a defect. The **importing user is the executor** of every record written,
+  at the time of the import; the run's state is not changed.
+
+### Exchanging test specifications with steps
+
+Test cases and their steps travel as a table with one row per step (Excel, CSV or JSON `ariadne-test-cases/1`), the form
+test-management tools and spreadsheets use. Export a document's test cases, a selection or all of them, edit the steps
+and add cases in Excel, and import the file; a preview comes first. Existing cases are updated by key and new ones are
+created (below a document or heading if asked), and a deleted step row removes the step. Updates run through the normal
+item service: a frozen or change-controlled test case is reported as a row error and is never changed behind the
+lifecycle, and the whole file applies or none of it. The generic CSV/Excel item export, which writes the steps of a test
+case into one cell as numbered lines, cannot be used for this and ignores that column on import
+([9.16](09-api-and-integrations.md#916-test-runs-selection-pinning-metrics-exports-and-templates)).
+
+### Results from CI tools and the run report
+
+Besides JUnit XML, `import-ci` reads TestNG, NUnit, xUnit.net, VSTest TRX, Robot Framework and Cucumber/behave result
+files, detects the format from the file and previews on request ([9.3](09-api-and-integrations.md#93-cicd-test-results)).
+The test report of a run is also available as **PDF**: header (project, run, build, environment, variant, parameters,
+dates, testers), summary, one row per test case, the *findings* (every failed or blocked test with its comment, defect
+and the failed steps with expected and actual result; `steps=all` lists all steps, `steps=none` none), the requirement
+coverage and a sign-off block with prepared by, reviewed by and date. It is written from the same model as the Excel and
+JSON exports and has no charts, templates or signatures.
 
 ## 12.5 Risk management (FMEA)
 

@@ -6,7 +6,7 @@ import {
 import { useDisclosure, useLocalStorage } from "@mantine/hooks";
 import {
   IconActivity, IconAlertTriangle, IconApi, IconBell, IconCalendarStats, IconCertificate, IconLayoutGrid, IconRoute2, IconLayoutKanban, IconTimeline, IconClock, IconGitBranch, IconPlugConnected, IconBinaryTree, IconChartBar, IconChevronDown, IconFileText, IconFolders,
-  IconGitCompare, IconGridDots, IconHome, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconListDetails,
+  IconGitCompare, IconGridDots, IconGridPattern, IconHome, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconListDetails,
   IconLogout, IconLanguage, IconCheck, IconMoon, IconRoute, IconSchema, IconSearch, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTestPipe,
   IconTopologyStar3, IconUser, IconUsers, type Icon,
 } from "@tabler/icons-react";
@@ -47,6 +47,7 @@ export const PROJECT_NAV: NavGroup[] = [
     { to: "changes", label: tx("Changes"), icon: IconGitCompare, hint: tx("Change requests and orders") },
     { to: "verification", label: tx("Verification"), icon: IconTestPipe, hint: tx("Tests, runs and results") },
     { to: "risks", label: tx("Risks"), icon: IconAlertTriangle, hint: tx("FMEA: risk matrix, register, mitigation") },
+    { to: "matrices", view: "matrices", label: tx("Rating matrices"), icon: IconGridPattern, hint: tx("Heat maps of the ratings computed from tables") },
   ] },
   { group: tx("Configuration"), color: "violet", items: [
     { to: "variants", label: tx("Variants"), icon: IconTopologyStar3, hint: tx("Features, variants, 150% model") },

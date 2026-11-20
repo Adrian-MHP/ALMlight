@@ -13,6 +13,7 @@ import type { BoardConfig, Item, TransitionDef, UserRef } from "@/api/types";
 import { ItemPreview } from "@/components/ItemPreview";
 import { ActionPrompt } from "@/components/PasswordPrompt";
 import { TypeBadge } from "@/components/badges";
+import { isComputed } from "@/lib/formula";
 import { stateColor, type Model } from "@/lib/model";
 import { topLeaves } from "@/lib/queryFields";
 import { tx } from "@/lib/i18n";
@@ -54,7 +55,7 @@ function grouping(by: string, model: Model, items: Item[], users: UserRef[], rel
       of: (i: Item) => (i.fields[key] as string) ?? NONE, editable: true, field: key, def };
   }
   return { groups: [...(def?.options ?? []).map((o) => ({ value: o.key, label: o.label, color: o.color ?? undefined })), { value: NONE, label: tx("No {label}", { label: def?.label.toLowerCase() ?? key }) }],
-    of: (i: Item) => (i.fields[key] as string) ?? NONE, editable: !(def?.formula || def?.classify), field: key, def };
+    of: (i: Item) => (i.fields[key] as string) ?? NONE, editable: !isComputed(def), field: key, def };
 }
 
 interface Pending { item: Item; transition: TransitionDef; lane?: { by: string; value: string } }

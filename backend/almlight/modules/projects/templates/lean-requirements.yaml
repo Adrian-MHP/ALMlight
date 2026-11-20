@@ -5,6 +5,7 @@ label: Lean Requirements & Test
 description: Requirements with levels, test cases, change requests and controlled documents.
 version: 2
 revision_scheme: letters
+category: general
 
 item_types:
   - key: specification

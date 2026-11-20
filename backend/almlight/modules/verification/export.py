@@ -1,13 +1,18 @@
-"""Export of a test run: one model, four formats (Excel, CSV, JSON; the PDF report follows).
+"""Export of a test run: one model, four formats (Excel, CSV, JSON; the PDF report is ``report_pdf``).
 
 ``run_export_model`` is the single source — the formats only differ in how they write it, so they never disagree.
 Text that came from outside (JUnit messages, comments, titles) is neutralised in Excel and CSV cells so that a value
-such as ``=HYPERLINK(...)`` is shown, never calculated (``safe_cell``).
+such as ``=HYPERLINK(...)`` is shown, never calculated (``safe_cell``; the import gives the text back exactly).
+
+The export is also the form of the offline execution (docs/12): the Records and Steps sheets have shaded input
+columns, and every record carries *origin hashes* of what it held at export time (``origin``; a hidden sheet in
+Excel). ``offline`` uses them to tell "the tester changed it" from "the file is stale".
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -15,15 +20,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy.orm import Session
 
 from almlight.core import i18n
 from almlight.core.db import utcnow
 from almlight.core.errors import ValidationFailed
+from almlight.modules.io import xlsx_safe
 from almlight.modules.items.models import Item
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import metrics, service
+from almlight.modules.verification.models import RESULTS
 
 FORMAT = "ariadne-test-run/1"
 RECORD_COLUMNS = ["#", "test_case", "title", "type", "test_level", "source", "specification", "baseline", "pinned",
@@ -32,30 +41,73 @@ RECORD_COLUMNS = ["#", "test_case", "title", "type", "test_level", "source", "sp
 STEP_COLUMNS = ["test_case", "step", "action", "expected", "result", "actual", "comment"]
 REQUIREMENT_COLUMNS = ["requirement", "title", "run_status", "overall", "test_cases"]
 DEFECT_COLUMNS = ["defect", "title", "state", "open", "test_cases"]
-_DANGEROUS = ("=", "+", "-", "@", "\t", "\r")
+RECORD_INPUT = ["result", "comment", "duration_s", "defect"]  # the columns a tester fills in (Records sheet)
+STEP_INPUT = ["result", "actual", "comment"]  # ... and in the Steps sheet
+ORIGIN_SHEET = "_ariadne"
+ORIGIN_COLUMNS = ["test_case", "result", "comment", "duration", "defect", "steps"]
 _SHEET_NAME = re.compile(r"[\[\]:*?/\\]")
 MAX_STEP_ROWS = 50_000  # more step rows than this are refused (export with steps=false instead)
-MAX_CELL = 32000  # Excel holds at most 32 767 characters in a cell
+MAX_CELL = xlsx_safe.MAX_CELL  # Excel holds at most 32 767 characters in a cell
 
 
 def safe_cell(value: Any) -> Any:
-    """A cell value that no spreadsheet will evaluate: text starting with ``= + - @`` or a tab / carriage return gets
-    a leading apostrophe; control characters Excel cannot store are dropped. Numbers and booleans pass unchanged."""
-    if not isinstance(value, str):
-        return value
-    value = ILLEGAL_CHARACTERS_RE.sub("", value)[:MAX_CELL]
-    return "'" + value if value.startswith(_DANGEROUS) else value
+    """A cell value that no spreadsheet will evaluate (see ``xlsx_safe.escape_cell``): text starting with
+    ``= + - @`` or a tab / carriage return gets a leading apostrophe, as does text that already starts with
+    apostrophes before such a character (so the import can undo it exactly); control characters Excel cannot store
+    are dropped. Numbers and booleans pass unchanged."""
+    return xlsx_safe.escape_cell(value)
+
+
+# --- origin hashes --------------------------------------------------------------------------------------------------
+
+
+def norm_text(value: Any) -> str:
+    """A text as compared between a file and the database: no NUL, ``\\n`` line breaks, no surrounding space."""
+    return xlsx_safe.clean_text(value)
+
+
+def hash8(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def step_signature(steps: list[dict[str, Any]]) -> str:
+    """What the offline file may change in a record's steps: per step ``result \\x1e actual \\x1e comment``."""
+    return "\x1f".join("\x1e".join((norm_text(s.get("result") or "not_run"), norm_text(s.get("actual")),
+                                    norm_text(s.get("comment")))) for s in steps)
+
+
+def field_hashes(*, result: str, comment: str | None, duration_ms: int | None, defect: str | None,
+                 steps: list[dict[str, Any]] | None) -> dict[str, str]:
+    """Eight hex digits per input field of a record (``steps`` blank when the export had no steps)."""
+    return {"result": hash8(norm_text(result)), "comment": hash8(norm_text(comment)),
+            "duration": hash8("" if duration_ms is None else str(int(duration_ms))),
+            "defect": hash8(norm_text(defect).upper()), "steps": "" if steps is None else hash8(step_signature(steps))}
 
 
 def _utc(stamp: str | None) -> str | None:
     return datetime.fromisoformat(stamp).astimezone(UTC).isoformat() if stamp else None
 
 
-def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = True) -> dict[str, Any]:
+def padded_steps(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps of a record's executed version with their results (a step without a result is ``not_run``)."""
+    done = view["step_results"]
+    out = []
+    for i, s in enumerate(view["steps"], 1):
+        d = done[i - 1] if i <= len(done) and isinstance(done[i - 1], dict) else {}
+        out.append({"step": i, "action": s.get("step", ""), "expected": s.get("expected", ""),
+                    "result": d.get("result", "not_run"), "actual": d.get("actual", ""),
+                    "comment": d.get("comment", "")})
+    return out
+
+
+def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = True, for_pdf: bool = False
+                     ) -> dict[str, Any]:
     """Run properties, summary, records (with step results), requirements and defects of one run."""
     summary = metrics.run_summary(db, project, run, coverage_limit=None)
     views = service.records_view(db, project, run)
     if steps and sum(len(v["steps"]) for v in views) > MAX_STEP_ROWS:
+        if for_pdf:  # the PDF has no steps=false: its parameter is steps=none
+            raise xlsx_safe.refuse("too_large", f"The run has more than {MAX_STEP_ROWS} step rows - use steps=none")
         raise ValidationFailed(f"The run has more than {MAX_STEP_ROWS} step rows — export without steps (steps=false)")
     verifies: dict[str, list[str]] = {}
     for row in summary["coverage"]["rows"]:
@@ -76,12 +128,9 @@ def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = 
             "verifies": verifies.get(v["test_case"], []),
         }
         if steps:
-            done = v["step_results"]
-            rec["steps"] = [{"step": i, "action": s.get("step", ""), "expected": s.get("expected", ""),
-                             "result": (done[i - 1] if i <= len(done) else {}).get("result", "not_run"),
-                             "actual": (done[i - 1] if i <= len(done) else {}).get("actual", ""),
-                             "comment": (done[i - 1] if i <= len(done) else {}).get("comment", "")}
-                            for i, s in enumerate(v["steps"], 1)]
+            rec["steps"] = padded_steps(v)
+        rec["origin"] = field_hashes(result=v["result"], comment=v["comment"], duration_ms=v["duration_ms"],
+                                     defect=v["defect"], steps=rec["steps"] if steps else None)
         records.append(rec)
     cov = summary["coverage"]
     return {
@@ -112,7 +161,8 @@ def _flat(value: Any, *, csv_text: bool = False) -> Any:
 
 
 def _table(rows: list[dict[str, Any]], columns: list[str], *, csv_text: bool = False) -> list[list[Any]]:
-    return [[safe_cell(_flat(r.get(c), csv_text=csv_text)) for c in columns] for r in rows]
+    escape = xlsx_safe.escape_formula if csv_text else safe_cell  # a CSV has no cell limit: never cut
+    return [[escape(_flat(r.get(c), csv_text=csv_text)) for c in columns] for r in rows]
 
 
 def export_csv(model: dict[str, Any]) -> bytes:
@@ -154,27 +204,72 @@ def _summary_rows(model: dict[str, Any], locale: str | None) -> list[tuple[str, 
     return rows
 
 
-def _sheet(wb: Workbook, title: str, header: list[str], rows: list[list[Any]], first: bool = False) -> None:
+_INPUT_FILL = PatternFill("solid", start_color="FFF8DC", end_color="FFF8DC")  # the cells a tester fills in
+
+
+def _sheet(wb: Workbook, title: str, header: list[str], rows: list[list[Any]], first: bool = False) -> Any:
     ws = wb.active if first else wb.create_sheet()
     ws.title = _SHEET_NAME.sub("", title)[:31]
     ws.append(header)
     for row in rows:
         ws.append(row)
     ws.freeze_panes = "A2"
+    return ws
+
+
+def _input_columns(ws: Any, header: list[str], names: list[str], rows: int, *, validation: dict[str, DataValidation]
+                   ) -> None:
+    """Shade the input columns of a sheet and attach their data validation (a list of results, a duration >= 0)."""
+    if rows:  # a validation without a range makes the file invalid for Excel
+        for dv in validation.values():
+            ws.add_data_validation(dv)
+    for name in names:
+        letter = get_column_letter(header.index(name) + 1)
+        for r in range(2, rows + 2):
+            ws[f"{letter}{r}"].fill = _INPUT_FILL
+        if name in validation and rows:
+            validation[name].add(f"{letter}2:{letter}{rows + 1}")
+
+
+def _validations() -> dict[str, DataValidation]:
+    result = DataValidation(type="list", formula1='"' + ",".join(RESULTS[1:] + RESULTS[:1]) + '"', allow_blank=True)
+    duration = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0", allow_blank=True)
+    return {"result": result, "duration_s": duration}
+
+
+def _origin_sheet(wb: Workbook, model: dict[str, Any]) -> None:
+    """The hidden sheet ``_ariadne``: run identity (locale independent) and one row of origin hashes per record."""
+    ws = wb.create_sheet(ORIGIN_SHEET)
+    for row in (["format", model["format"]], ["project", model["project"]["key"]], ["run", model["run"]["key"]],
+                ["exported_at", model["exported_at"]], ["steps_included", bool(model["steps_included"])], []):
+        ws.append(row)
+    ws.append(ORIGIN_COLUMNS)
+    for rec in model["records"]:
+        o = rec["origin"]
+        ws.append([rec["test_case"], o["result"], o["comment"], o["duration"], o["defect"], o["steps"]])
+    ws.sheet_state = "hidden"
 
 
 def export_xlsx(model: dict[str, Any], locale: str | None = None) -> bytes:
-    """Sheets Summary, Records, Steps (unless left out), Requirements and Defects."""
+    """Sheets Summary, Records, Steps (unless left out), Requirements and Defects, and the hidden ``_ariadne`` sheet.
+    The shaded columns of Records and Steps are the form of the offline execution."""
+    t = lambda text: i18n.t(locale, text)  # noqa: E731
     wb = Workbook()
     summary = [[safe_cell(a), safe_cell(_flat(b))] for a, b in _summary_rows(model, locale)]
-    _sheet(wb, "Summary", [i18n.t(locale, "Property"), i18n.t(locale, "Value")], summary, first=True)
-    _sheet(wb, "Records", RECORD_COLUMNS, _table(model["records"], RECORD_COLUMNS))
+    summary.append([t("Offline execution"), t("Fill in the shaded columns, then import the file in the run")])
+    _sheet(wb, "Summary", [t("Property"), t("Value")], summary, first=True)
+    records = model["records"]
+    ws = _sheet(wb, "Records", RECORD_COLUMNS, _table(records, RECORD_COLUMNS))
+    _input_columns(ws, RECORD_COLUMNS, RECORD_INPUT, len(records), validation=_validations())
     if model["steps_included"]:
         steps = [[safe_cell(rec["test_case"]), *[safe_cell(_flat(s[c])) for c in STEP_COLUMNS[1:]]]
-                 for rec in model["records"] for s in rec.get("steps", [])]
-        _sheet(wb, "Steps", STEP_COLUMNS, steps)
+                 for rec in records for s in rec.get("steps", [])]
+        ws = _sheet(wb, "Steps", STEP_COLUMNS, steps)
+        _input_columns(ws, STEP_COLUMNS, STEP_INPUT, len(steps), validation={
+            k: v for k, v in _validations().items() if k == "result"})
     _sheet(wb, "Requirements", REQUIREMENT_COLUMNS, _table(model["requirements"], REQUIREMENT_COLUMNS))
     _sheet(wb, "Defects", DEFECT_COLUMNS, _table(model["defects"], DEFECT_COLUMNS))
+    _origin_sheet(wb, model)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

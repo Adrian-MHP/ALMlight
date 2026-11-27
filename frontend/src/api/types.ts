@@ -518,14 +518,19 @@ export interface TestRecord {
   current_version_no?: number;
   pinned?: boolean;
   follows_current?: boolean;
-  source?: "manual" | "query" | "document" | "baseline" | "import";
+  source?: RecordSource;
   baseline?: { id: string; name: string } | null;
+  /** The specification of a `document` or `baseline` record; a `run` record has `origin` instead. */
   document?: { key: string; title: string } | null;
+  /** The earlier run a `run` record was copied from. */
+  origin?: { key: string; title: string } | null;
   deleted?: boolean;
   position?: number | null;
   type?: string;
   test_level?: string | null;
 }
+
+export type RecordSource = "manual" | "query" | "document" | "baseline" | "import" | "run";
 
 export type CandidateStatus = "new" | "already_in_run" | "version_conflict" | "pinned_existing" | "obsolete_skipped" | "unreleased_skipped" | "deleted_skipped" | "not_a_test_case";
 
@@ -541,11 +546,23 @@ export interface SelectionCandidate {
   record_version_no?: number | null;
   position: number | null;
   status: CandidateStatus;
+  /** Source `run`: which result of which earlier run put the case here. */
+  origin?: { run: string; result: RunResult; version_no: number; executed_at: string | null };
+}
+
+/** The `run` selection source: the cases of earlier runs (or of a release's runs) filtered by their result. */
+export interface RunSource {
+  runs?: string[];
+  release?: string;
+  subreleases?: boolean;
+  /** Empty means no filter; the dialog defaults to failed + blocked. */
+  results: RunResult[];
 }
 
 export interface SelectionBody {
-  source: "keys" | "document" | "query";
+  source: "keys" | "document" | "query" | "run";
   keys?: string[];
+  run?: RunSource;
   document?: string;
   baseline?: string | null;
   query?: { q?: string; ql?: string; cond?: QNode[]; state?: string[]; type?: string[] };
@@ -564,6 +581,10 @@ export interface SelectionResult {
   baseline: { id: string; name: string; created_at: string; revision_rule: string } | null;
   counts: Partial<Record<CandidateStatus, number>>;
   record_source?: string | null;
+  from_runs?: { key: string; title: string }[];
+  release?: { key: string; title: string } | null;
+  results?: RunResult[];
+  subreleases?: boolean;
   pinned?: boolean;
   added: number;
   truncated: boolean;
@@ -611,7 +632,7 @@ export interface RunSummary {
   pinned: number;
   time: { total_ms: number; avg_ms: number | null; unknown: number; started_at: string | null; finished_at: string | null; wall_ms: number | null };
   testers: { user?: UserRef | null; executed_by?: UserRef | null; display_name?: string; executed: number; passed: number; failed: number; blocked: number; skipped: number; duration_ms: number }[];
-  sources: { source: string; document?: { key: string; title: string } | null; baseline?: { id: string; name: string; created_at?: string } | null; count: number; pinned: boolean }[];
+  sources: { source: string; document?: { key: string; title: string } | null; origin?: { key: string; title: string } | null; baseline?: { id: string; name: string; created_at?: string } | null; count: number; pinned: boolean }[];
   coverage: {
     targets: number;
     run_status: { passed: number; failed: number; not_run: number };
@@ -620,6 +641,50 @@ export interface RunSummary {
     rows: { key: string; title: string; run_status: string; overall: string; cases: string[] }[];
   };
   generated_at: string;
+}
+
+export interface RunRef { key: string; title: string; state: string | null; state_label: string | null }
+
+/** A release a run is planned into: same project, another readable project, or a marker for one the reader cannot read. */
+export type PlannedRef = (RunRef & { project?: string; redacted?: undefined }) | { project: string; redacted: true };
+
+export interface TestHistoryRow {
+  record_id: string;
+  run: RunRef & { run_kind: string | null; build: string | null; environment: string | null; variant: string | null };
+  planned_in: PlannedRef[];
+  result: RunResult;
+  tested_version_no: number;
+  tested_version_label: string | null;
+  current_version_no: number;
+  outdated: boolean;
+  pinned: boolean;
+  source: RecordSource;
+  executed_by: { id: string; username: string; display_name: string } | null;
+  executed_at: string | null;
+  duration_ms: number | null;
+  comment: string | null;
+  defect: RunRef | null;
+}
+
+export interface TestHistory {
+  test_case: { key: string; title: string; version: string | null; version_no: number };
+  total: number; limit: number; offset: number;
+  summary: { records: number; passed: number; failed: number; blocked: number; skipped: number; not_run: number;
+    last_passed_at: string | null; last_failed_at: string | null };
+  items: TestHistoryRow[];
+}
+
+export interface AssignRunRow {
+  key: string; title: string; state: string | null; state_label: string | null;
+  status: "added" | "nothing_to_add" | "refused"; added: number;
+  counts: SelectionResult["counts"] | null;
+  error: { code: string; message: string } | null;
+}
+
+export interface AssignResult {
+  dry_run: boolean; source: string; ok: boolean;
+  summary: { runs: number; changed: number; nothing_to_add: number; refused: number; added: number };
+  runs: AssignRunRow[];
 }
 
 export interface RunPage { items: RunListRow[]; total: number; limit: number; offset: number }
@@ -1117,9 +1182,23 @@ export interface PlanItem {
   key: string; title: string; type_key: string; type_label: string; state: string | null; state_category: string | null;
   state_color: string | null; version: string; owner: UserRef | null; done: boolean; estimate: number | null; plan: string;
 }
+export interface PlanVerification {
+  status: VerificationStatus;
+  cases: { total: number; passed: number; failed: number; retest: number; not_run: number; executed: number; pct_passed: number };
+  runs: { total: number; by_kind: Record<string, number> };
+  hidden: { cases: number; runs: number };
+  /** Detail only (at most 100). */
+  run_rows?: { key: string; title: string; run_kind: string | null; state: string | null; state_label: string | null; total: number;
+    executed: number; passed: number; failed: number; not_run: number; project?: string }[];
+  /** Detail only (at most 50). */
+  failing?: { key: string; title: string; result: string; run: string; executed_at: string | null; project?: string }[];
+  failing_total?: number;
+}
 export interface PlanDetail extends PlanSummary {
+  /** Absent when the information model has no test run type. */
+  verification?: PlanVerification;
   items: PlanItem[];
-  child_plans: PlanSummary[];
+  child_plans: (PlanSummary & { verification?: PlanVerification })[];
   burnup: { date: string; done: number; scope: number; remaining: number; done_estimate: number; scope_estimate: number;
     remaining_estimate: number; future: boolean }[];
 }

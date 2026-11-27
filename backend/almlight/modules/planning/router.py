@@ -30,8 +30,10 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
 from almlight.modules.planning import schedule as sched
+from almlight.modules.planning import tree as plan_tree
 from almlight.modules.projects.access import Viewer, get_project, may_read, require_role
 from almlight.modules.projects.models import Project, ProjectMember
+from almlight.modules.verification import rollup
 from almlight.modules.workflow.models import WorkflowEvent
 
 router = APIRouter(prefix="/projects/{project_key}", tags=["planning"])
@@ -60,39 +62,22 @@ def _done(project: Project, type_key: str, state: str | None) -> bool:
     return bool(st and st.category in DONE)
 
 
-def _sub_plans(db: Session, project: Project) -> dict[uuid.UUID, list[uuid.UUID]]:
-    """parent plan id -> child plan ids (``part_of``)."""
-    sem = project.model.semantics
-    out: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
-    if project.model.link_type(sem.subplan_link) is None:
-        return out
-    rows = db.execute(select(Link.target_id, Link.source_id).join(Item, Item.id == Link.source_id)
-                      .where(Link.type_key == sem.subplan_link, Link.deleted_at.is_(None), Item.deleted_at.is_(None),
-                             Item.project_id == project.id)).all()
-    for parent, child in rows:
-        out[parent].append(child)
-    return out
-
-
-def _descendants(tree: dict[uuid.UUID, list[uuid.UUID]], root: uuid.UUID) -> list[uuid.UUID]:
-    out, stack, seen = [], list(tree.get(root, [])), {root}
-    while stack:
-        n = stack.pop()
-        if n in seen:
-            continue
-        seen.add(n)
-        out.append(n)
-        stack.extend(tree.get(n, []))
-    return out
+_sub_plans = plan_tree.sub_plans  # the hierarchy lives in planning/tree.py; the old names stay for their callers
+_descendants = plan_tree.descendants
 
 
 def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
-            tree: dict[uuid.UUID, list[uuid.UUID]] | None = None, viewer: Viewer) -> dict[str, Any]:
+            tree: dict[uuid.UUID, list[uuid.UUID]] | None = None, verification: bool = False,
+            viewer: Viewer) -> dict[str, Any]:
     """A plan with its progress. Items of other projects planned into it (a cross-project link) count and show only
-    when ``viewer`` can read their project: what they would add — state, estimate, title — is theirs."""
+    when ``viewer`` can read their project: what they would add — state, estimate, title — is theirs.
+
+    ``verification`` (off by default: ``/plans`` and the timeline call this once per plan) adds the test verification
+    roll-up of the plan's scope — see :mod:`almlight.modules.verification.rollup`. Unlike the progress figure it counts
+    what ``viewer`` cannot read (as "not run") instead of dropping it."""
     sem = project.model.semantics
     tree = tree if tree is not None else _sub_plans(db, project)
-    scope_ids = [release.id, *_descendants(tree, release.id)]
+    scope_ids = plan_tree.scope_ids(db, project, release.id, tree=tree)
     pairs = db.execute(
         select(Item, Link.target_id).join(Link, Link.source_id == Item.id)
         .where(Link.target_id.in_(scope_ids), Link.type_key == sem.planned_link, Link.deleted_at.is_(None),
@@ -153,6 +138,10 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
         "parent": keys.get(parent) if parent else None,
         "children": [keys[c] for c in children_ids if c in keys],
     }
+    if verification:
+        block = rollup.release_verification(db, project, pairs, with_items=with_items, viewer=viewer)
+        if block is not None:  # absent (not "disabled") where the model has no test runs or cannot plan them
+            out["verification"] = block
     if with_items:
         users = UserDirectory(db)
         users.preload({i.owner_id for i in rows})
@@ -167,8 +156,8 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
                                  "version": it.version_label, "owner": users.ref(it.owner_id),
                                  "done": it.id in done_ids, "estimate": it.fields.get(est_key),
                                  "plan": plan_keys.get(planned_in[it.id])})
-        out["child_plans"] = [plan_of(db, project, child, with_items=False, tree=tree, viewer=viewer)
-                              for child in children]
+        out["child_plans"] = [plan_of(db, project, child, with_items=False, tree=tree, verification=verification,
+                                      viewer=viewer) for child in children]
         out["burnup"] = _burnup(db, project, rows, start, due, today, est_key)
     return out
 
@@ -226,7 +215,7 @@ def plan(project_key: str, release_key: str, user: User = Depends(current_user),
          db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     release = items_svc.get_item(db, project, release_key)
-    return plan_of(db, project, release, with_items=True, viewer=user)
+    return plan_of(db, project, release, with_items=True, verification=True, viewer=user)
 
 
 # --- timeline ---------------------------------------------------------------------------------------------------
@@ -374,7 +363,7 @@ def _fixed(db: Session, project: Project, ids: dict[uuid.UUID, Item], dated: dic
     if plan:
         root = items_svc.get_item(db, project, plan)
         tree = _sub_plans(db, project)
-        plans = {ids[i].key for i in (root.id, *_descendants(tree, root.id)) if i in ids}
+        plans = {ids[i].key for i in plan_tree.scope_ids(db, project, root.id, tree=tree) if i in ids}
         scope = {k for k, r in dated.items() if r["parent"] in plans or k in plans}
     fixed: dict[str, str] = {}
     for k, r in dated.items():

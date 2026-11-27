@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Badge, Button, Card, Checkbox, Group, Select, Table, Text, TextInput, Tooltip, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
-  IconBookmark, IconFileText, IconFilter, IconHandClick, IconLock, IconPin, IconPlus, IconTrash, IconUpload,
+  IconBookmark, IconFileText, IconFilter, IconHandClick, IconHistory, IconLock, IconPin, IconPlus, IconTrash, IconUpload,
 } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
@@ -104,9 +104,10 @@ export function RecordsTab({ item }: { item: ItemDetail }) {
 
 function SourceIcon({ rec }: { rec: TestRecord }) {
   const source = rec.source ?? "manual";
-  const Icon = source === "baseline" ? IconBookmark : source === "document" ? IconFileText : source === "query" ? IconFilter : source === "import" ? IconUpload : IconHandClick;
+  const Icon = source === "baseline" ? IconBookmark : source === "document" ? IconFileText : source === "query" ? IconFilter : source === "import" ? IconUpload : source === "run" ? IconHistory : IconHandClick;
   const label = source === "baseline" ? tx("From baseline {name}", { name: rec.baseline?.name ?? "" })
     : source === "document" ? tx("From specification {key}", { key: rec.document?.key ?? "" })
+    : source === "run" ? tx("From run {key}", { key: rec.origin?.key ?? "" })
     : source === "query" ? tx("By query") : source === "import" ? tx("CI import") : tx("Picked by hand");
   const detail = source === "baseline" && rec.document ? `${label} (${rec.document.key})` : label;
   return <Tooltip label={detail}><span data-testid={`source-${rec.test_case}`} data-source={source} style={{ display: "inline-flex" }}><Icon size={16} /></span></Tooltip>;

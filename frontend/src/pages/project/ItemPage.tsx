@@ -36,6 +36,7 @@ import { CommentsTab } from "./item/CommentsTab";
 import { DevelopmentTab } from "./item/DevelopmentTab";
 import { VerificationTab } from "./item/VerificationTab";
 import { RecordsTab } from "./item/RecordsTab";
+import { TestHistoryTab } from "./item/TestHistoryTab";
 import { RunOverview } from "./item/RunOverview";
 import { TemplateRuleTab } from "./RunTemplates";
 import { TimeTab } from "./item/TimeTab";
@@ -62,6 +63,7 @@ export function ItemPage() {
   const sem = model.config.semantics;
   const verifiable = model.link(sem.verifies_link)?.targets.some((t) => t === "*" || t === item.type_key) ?? false;
   const isRun = sem.test_run_type === item.type_key;
+  const hasTestHistory = sem.test_case_types.includes(item.type_key) && !!sem.test_run_type && !!model.type(sem.test_run_type);
   const isTemplate = !!sem.test_run_template_type && sem.test_run_template_type === item.type_key;
   const timed = item.type_key === sem.task_type || !!typeDef?.fields.some((f) => f.key === sem.estimate_field);
   const hasStructure = model.config.link_types.some((lt) => lt.structural && lt.sources.includes(item.type_key));
@@ -120,6 +122,7 @@ export function ItemPage() {
           {canBeUsed && <Tabs.Tab value="where-used" data-testid="tab-where-used">{tx("Where used")}</Tabs.Tab>}
           {verifiable && <Tabs.Tab value="verification" data-testid="tab-verification">{tx("Verification")}</Tabs.Tab>}
           {isRun && <Tabs.Tab value="records" data-testid="tab-records">{tx("Test records")}</Tabs.Tab>}
+          {hasTestHistory && <Tabs.Tab value="test-history" data-testid="tab-test-history">{tx("Test history")}</Tabs.Tab>}
           {isTemplate && <Tabs.Tab value="rule" data-testid="tab-rule">{tx("Selection rule")}</Tabs.Tab>}
           {timed && <Tabs.Tab value="time" data-testid="tab-time">{tx("Time")}</Tabs.Tab>}
           <Tabs.Tab value="history" data-testid="tab-history">{tx("History")}</Tabs.Tab>
@@ -137,6 +140,7 @@ export function ItemPage() {
         {canBeUsed && <Tabs.Panel value="where-used"><WhereUsedTab item={item} /></Tabs.Panel>}
         {verifiable && <Tabs.Panel value="verification"><VerificationTab item={item} /></Tabs.Panel>}
         {isRun && <Tabs.Panel value="records"><RecordsTab item={item} /></Tabs.Panel>}
+        {hasTestHistory && <Tabs.Panel value="test-history"><TestHistoryTab item={item} /></Tabs.Panel>}
         {isTemplate && <Tabs.Panel value="rule"><TemplateRuleTab item={item} /></Tabs.Panel>}
         {timed && <Tabs.Panel value="time"><TimeTab item={item} /></Tabs.Panel>}
         <Tabs.Panel value="history"><HistoryTab item={item} /></Tabs.Panel>

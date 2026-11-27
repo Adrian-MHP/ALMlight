@@ -45,6 +45,7 @@ from almlight.modules.verification.models import RESULTS, SOURCES, TestRecord
 from almlight.modules.workflow.models import WorkflowEvent
 
 _UNSET: Any = object()
+DOCUMENT_SOURCES = ("document", "baseline")  # record sources whose ``source_item_id`` is a specification
 
 
 def _verification_link_types(project: Project) -> list[str]:
@@ -193,7 +194,11 @@ def records_view(db: Session, project: Project, run: Item) -> list[dict[str, Any
         version_no = r.test_case_version_no if fixed else tc.version_no
         v = versions.get((r.test_case_id, r.test_case_version_no)) if fixed else None
         base = baselines.get(r.baseline_id) if r.baseline_id else None
-        doc = sources.get(r.source_item_id) if r.source_item_id else None
+        # ``source_item_id`` is a specification for document and baseline records and an earlier run for run records:
+        # only the first is the "document" (the specification column of the exports), the second is the "origin"
+        src_item = sources.get(r.source_item_id) if r.source_item_id else None
+        doc = src_item if r.source in DOCUMENT_SOURCES else None
+        origin = src_item if r.source == "run" else None
         out.append({
             "id": str(r.id), "position": r.position, "test_case": tc.key, "title": tc.title, "type": tc.type_key,
             "test_level": tc.fields.get("test_level"), "result": r.result, "comment": r.comment,
@@ -203,7 +208,9 @@ def records_view(db: Session, project: Project, run: Item) -> list[dict[str, Any
             "outdated": fixed and r.test_case_version_no < tc.version_no, "pinned": r.pinned,
             "follows_current": not fixed, "source": r.source,
             "baseline": {"id": str(base.id), "name": base.name} if base else None,
-            "document": {"key": doc.key, "title": doc.title} if doc else None, "deleted": tc.deleted_at is not None,
+            "document": {"key": doc.key, "title": doc.title} if doc else None,
+            "origin": {"key": origin.key, "title": origin.title} if origin else None,
+            "deleted": tc.deleted_at is not None,
             "duration_ms": r.duration_ms, "executed_by": _user_dict(users, r.executed_by),
             "executed_at": r.executed_at.isoformat() if r.executed_at else None,
             "steps": steps_of(db, project, r, tc, versions), "step_results": r.step_results or [],

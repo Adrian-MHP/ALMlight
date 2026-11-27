@@ -25,6 +25,7 @@ from almlight.modules.items.models import Item
 from almlight.modules.links import service as links
 from almlight.modules.projects import service as projects
 from almlight.modules.verification import service as verification
+from almlight.modules.verification.models import TestRecord
 from almlight.modules.workflow import engine
 from almlight.seed._common import close_demo_sign_in, first_admin, load_project, log_loaded
 
@@ -274,8 +275,8 @@ def seed_demo(db: Session) -> None:
         engine.execute_transition(db, project, rita, item, "mark_ready")
     approve(cell, transition="release", submit="freeze")
 
-    run = new("test_run", "Lab verification run 1", fields={"environment": "Lab A", "build": "FW 1.3.0",
-                                                            "variant": "VAR-1"})
+    run = new("test_run", "Lab verification run 1", fields={"run_kind": "manual", "environment": "Lab A",
+                                                            "build": "FW 1.3.0", "variant": "VAR-1"})
     verification.add_test_cases(db, project, alex, run, [tcs["range"], tcs["accuracy"], tcs["analog"], tcs["temp"]])
     engine.execute_transition(db, project, alex, run, "start")
     results = {"range": "passed", "accuracy": "passed", "analog": "passed", "temp": "failed"}
@@ -569,6 +570,75 @@ def seed_demo(db: Session) -> None:
         if tc.id in (tcs["range"].id, tcs["accuracy"].id):
             verification.set_result(db, project, alex, pinned_run, record.id, result="passed",
                                     duration_ms=(20 if tc.id == tcs["range"].id else 45) * 60_000)
+
+    # --- regression across runs: one test case goes pass -> fail -> pass inside the release tree --------------
+    # "Full-scale range test" passes in the lab run of sprint 1, fails in the regression run after a firmware change
+    # (a defect is raised), and passes again in a re-test run of the whole release. The re-test run is filled from
+    # the earlier runs of the sprint with the "run" selection source: what failed there, now at the current version.
+    # The temperature cycle test keeps failing, so the roll-ups of the sprint and of the release stay red.
+    from datetime import timedelta
+
+    from almlight.core.db import utcnow
+    from almlight.modules.verification import selection as run_selection
+    from almlight.modules.verification.schemas import RunSourceIn, SelectionIn
+
+    def executed(test_run: Item, days_ago: int) -> None:
+        """Demo history only: the run and its results lie in the past, in the order of the story."""
+        at = utcnow() - timedelta(days=days_ago)
+        for n, (record, _) in enumerate(verification.records_of(db, test_run)):
+            if record.executed_at is not None:
+                record.executed_at = at + timedelta(minutes=30 * n)
+        _backdate(db, test_run, created=days_ago + 1, events={"in_progress": days_ago, "completed": days_ago})
+
+    def results_of(test_run: Item, outcome: dict[str, tuple[str, list[dict[str, str]] | None, str | None]],
+                   defects: dict[str, Item] | None = None) -> dict[str, TestRecord]:
+        done: dict[str, TestRecord] = {}
+        for record, tc in verification.records_of(db, test_run):
+            key = next(k for k, v in tcs.items() if v.id == tc.id)
+            result, steps, comment = outcome[key]
+            verification.set_result(db, project, alex, test_run, record.id, result=result, step_results=steps,
+                                    comment=comment, duration_ms=(15 if key == "analog" else 20) * 60_000,
+                                    **({"defect": defects[key]} if defects and key in defects else {}))
+            done[key] = record
+        return done
+
+    executed(run, 12)  # the lab verification run of sprint 1
+    executed(pinned_run, 14)  # the first campaign pinned to the specification: before all of the above
+    run2 = new("test_run", "Regression run 2 — firmware 1.4.0", fields={
+        "run_kind": "regression", "environment": "Lab A", "build": "FW 1.4.0", "variant": "VAR-1"})
+    verification.add_test_cases(db, project, alex, run2, [tcs["range"], tcs["accuracy"], tcs["analog"]])
+    link("planned_in", run2, sprint_a)
+    engine.execute_transition(db, project, alex, run2, "start")
+    records2 = results_of(run2, {
+        "range": ("failed", [{"result": "passed", "actual": "4.00 mA"},
+                             {"result": "failed", "actual": "0.31 % deviation at 75 % of range"},
+                             {"result": "not_run"}], "Offset after the firmware 1.4.0 calibration change"),
+        "accuracy": ("passed", None, None), "analog": ("passed", None, None)})
+    range_defect = verification.raise_defect(db, project, alex, run2, records2["range"].id, step=2,
+                                             title="Full-scale reading offset after firmware 1.4.0")
+    engine.execute_transition(db, project, alex, run2, "complete")
+    executed(run2, 6)
+
+    run3 = new("test_run", "Regression run 3 — firmware 1.4.1 re-test", fields={
+        "run_kind": "regression", "environment": "Lab A", "build": "FW 1.4.1", "variant": "VAR-1"})
+    run_selection.apply(db, project, alex, run3, SelectionIn(
+        source="run", run=RunSourceIn(release=sprint_a.key, results=["failed", "blocked"])))
+    link("planned_in", run3, r10)
+    engine.execute_transition(db, project, alex, run3, "start")
+    temp_defect = items.get_item(db, project, str(failed_record.defect_id)) if failed_record else None
+    results_of(run3, {
+        "range": ("passed", [{"result": "passed", "actual": "4.00 mA"}, {"result": "passed", "actual": "max. 0.04 %"},
+                             {"result": "passed", "actual": "4.00 mA"}], "Offset fixed in firmware 1.4.1"),
+        "temp": ("failed", [{"result": "passed"}, {"result": "passed", "actual": "0.19 %"},
+                            {"result": "failed", "actual": "0.38 % at -40 degC"}],
+                 "Drift at -40 degC still above the limit")},
+        {"temp": temp_defect} if temp_defect else None)
+    engine.execute_transition(db, project, alex, run3, "complete")
+    executed(run3, 2)
+    engine.execute_transition(db, project, alex, range_defect, "analyse")
+    engine.execute_transition(db, project, alex, range_defect, "resolve",
+                              comment="Offset compensation corrected in firmware 1.4.1; verified in the re-test run")
+    link("planned_in", pinned_run, r10)  # the campaign pinned to test specification v1 is part of the release too
 
     # --- collaboration: rita watches the system specification, alex mentions her ---------------------
     from almlight.modules.notifications import service as notifications

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 Key =Annotated[str, StringConstraints(max_length=40)]  # an item key or an item id
+ResultName = Literal["passed", "failed", "blocked", "skipped", "not_run"]  # the values of ``models.RESULTS``
 
 
 class SelectionQuery(BaseModel):
@@ -22,12 +23,27 @@ class SelectionQuery(BaseModel):
     type: list[str] = Field(default_factory=list, max_length=50)
 
 
-class SelectionIn(BaseModel):
-    """Which test cases to add to a run: by keys, from a document (live or on a baseline), or by a query."""
+class RunSourceIn(BaseModel):
+    """Take test cases from earlier runs of this project: name the ``runs`` (keys or ids), or a ``release`` (its runs,
+    and with ``subreleases`` those of the plans below it). Each case is judged by its latest executed result within
+    those runs and kept when that result is in ``results``; an empty ``results`` keeps every case."""
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["keys", "document", "query"]
+    runs: list[Key] = Field(default_factory=list, max_length=50)
+    release: Key | None = None
+    subreleases: bool = True
+    results: list[ResultName] = Field(default_factory=list, max_length=5)
+
+
+class SelectionIn(BaseModel):
+    """Which test cases to add to a run: by keys, from a document (live or on a baseline), by a query, or from
+    earlier runs (``run``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["keys", "document", "query", "run"]
+    run: RunSourceIn | None = None
     keys: list[Key] = Field(default_factory=list, max_length=1000)
     document: str | None = Field(default=None, max_length=40)
     baseline: uuid.UUID | None = None

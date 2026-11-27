@@ -38,7 +38,7 @@ from almlight.modules.verification.models import RESULTS
 FORMAT = "ariadne-test-run/1"
 RECORD_COLUMNS = ["#", "test_case", "title", "type", "test_level", "source", "specification", "baseline", "pinned",
                   "tested_version", "current_version", "outdated", "result", "comment", "duration_s", "executed_by",
-                  "executed_at", "defect", "verifies"]
+                  "executed_at", "defect", "verifies", "source_run"]  # (appended: readers by position keep working)
 STEP_COLUMNS = ["test_case", "step", "action", "expected", "result", "actual", "comment"]
 REQUIREMENT_COLUMNS = ["requirement", "title", "run_status", "overall", "test_cases"]
 DEFECT_COLUMNS = ["defect", "title", "state", "open", "test_cases"]
@@ -120,6 +120,7 @@ def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = 
             "#": n, "test_case": v["test_case"], "title": v["title"], "type": v["type"],
             "test_level": v["test_level"], "source": v["source"],
             "specification": v["document"]["key"] if v["document"] else None,
+            "source_run": v["origin"]["key"] if v.get("origin") else None,  # ("origin" below is the field hashes)
             "baseline": v["baseline"]["name"] if v["baseline"] else None, "pinned": v["pinned"],
             "tested_version": v["tested_version_label"], "current_version": v["current_version"],
             "outdated": v["outdated"], "result": v["result"], "comment": v["comment"],
@@ -189,6 +190,7 @@ def _summary_rows(model: dict[str, Any], locale: str | None) -> list[tuple[str, 
     rows += [(t("Parameter {name}", name=p["key"]), p["value"]) for p in run["parameters"]]
     for src in s["sources"]:
         where = " ".join(x for x in (src["document"]["key"] if src["document"] else "",
+                                     f"{src['origin']['key']}" if src.get("origin") else "",
                                      f"@ {src['baseline']['name']}" if src["baseline"] else "") if x)
         rows.append((t("Selection"), f"{src['source']} {where} ({src['count']})".replace("  ", " ")))
     res = s["results"]

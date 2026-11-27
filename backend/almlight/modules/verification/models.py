@@ -11,8 +11,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from almlight.core.db import Base, created_at_col, uuid_pk
 
 RESULTS = ("not_run", "passed", "failed", "blocked", "skipped")
-# where a record came from; ``baseline`` always means pinned to that baseline's version
-SOURCES = ("manual", "query", "document", "baseline", "import")
+# where a record came from; ``baseline`` always means pinned to that baseline's version; ``run`` means the case was
+# taken from an earlier run (``source_item_id`` is that run) and enters at the head, unpinned
+SOURCES = ("manual", "query", "document", "baseline", "import", "run")
 
 
 class TestRecord(Base):
@@ -20,8 +21,9 @@ class TestRecord(Base):
 
     The record fixes the test case version it executes (``test_case_version_no``) as soon as it is ``pinned`` (selected
     from a baseline, or frozen on request) or has a result; before that it follows the head. ``source``,
-    ``source_item_id`` and ``baseline_id`` say how the case got into the run, ``position`` keeps the order of the
-    specification it was taken from (NULL = order by item sequence).
+    ``source_item_id`` and ``baseline_id`` say how the case got into the run (``source_item_id`` is the specification
+    for ``document`` and ``baseline``, the earlier run for ``run``), ``position`` keeps the order of the specification
+    it was taken from (NULL = order by item sequence).
     """
 
     __tablename__ = "test_records"

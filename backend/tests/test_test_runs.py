@@ -696,7 +696,8 @@ def test_run_summary_numbers(team, project):
     assert len(s["testers"]) == 1 and s["testers"][0]["user"]["username"] == "carla"
     assert {k: s["testers"][0][k] for k in ("executed", "passed", "failed", "blocked", "skipped", "duration_ms")} == \
         {"executed": 5, "passed": 2, "failed": 1, "blocked": 1, "skipped": 1, "duration_ms": 6000}
-    assert s["sources"] == [{"source": "manual", "document": None, "baseline": None, "count": 6, "pinned": False}]
+    assert s["sources"] == [{"source": "manual", "document": None, "origin": None, "baseline": None, "count": 6,
+                             "pinned": False}]  # "origin" is the earlier run of a record taken from a run (ADR-0042)
     cov = s["coverage"]
     assert cov["targets"] == 3 and cov["run_status"] == {"passed": 1, "failed": 2, "not_run": 0}
     assert cov["overall"] == {"passed": 0, "retest": 1, "failed": 2, "not_run": 0}
@@ -770,7 +771,7 @@ def test_export_xlsx_sheets_and_formula_safety(team, project):
     records = list(wb["Records"].iter_rows(values_only=True))
     assert list(records[0]) == ["#", "test_case", "title", "type", "test_level", "source", "specification", "baseline",
                                 "pinned", "tested_version", "current_version", "outdated", "result", "comment",
-                                "duration_s", "executed_by", "executed_at", "defect", "verifies"]
+                                "duration_s", "executed_by", "executed_at", "defect", "verifies", "source_run"]
     assert len(records) == 7
     row = dict(zip(records[0], records[2], strict=True))
     assert (row["test_case"], row["result"], row["duration_s"], row["executed_by"]) == (tcs[1]["key"], "failed", 2.0,

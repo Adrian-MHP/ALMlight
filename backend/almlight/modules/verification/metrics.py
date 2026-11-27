@@ -20,6 +20,7 @@ from almlight.modules.projects.access import Viewer
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import service
 from almlight.modules.verification.models import RESULTS, TestRecord
+from almlight.modules.verification.service import DOCUMENT_SOURCES
 from almlight.modules.workflow.models import WorkflowEvent
 
 MAX_COVERAGE_ROWS = 200
@@ -191,7 +192,10 @@ def run_summary(db: Session, project: Project, run: Item, *, coverage_limit: int
     bases = {b.id: b for b in db.execute(select(Baseline).where(
         Baseline.id.in_({k[2] for k in groups if k[2]}), Baseline.project_id == project.id)).scalars()} \
         if any(k[2] for k in groups) else {}
-    sources = [{"source": s, "document": {"key": docs[d].key, "title": docs[d].title} if d in docs else None,
+    sources = [{"source": s,
+                "document": {"key": docs[d].key, "title": docs[d].title} if d in docs and s in DOCUMENT_SOURCES
+                else None,
+                "origin": {"key": docs[d].key, "title": docs[d].title} if d in docs and s == "run" else None,
                 "baseline": {"id": str(bases[b].id), "name": bases[b].name, "created_at": _iso(bases[b].created_at)}
                 if b in bases else None, "count": n, "pinned": pinned}
                for (s, d, b, pinned), n in sorted(groups.items(), key=lambda kv: -kv[1])]

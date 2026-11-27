@@ -598,7 +598,7 @@ def test_viewer_is_required_everywhere_it_matters():
     from almlight.modules.links import service as links
     from almlight.modules.planning import router as planning
     from almlight.modules.reports import service as reports
-    from almlight.modules.verification import case_exchange, export, metrics, report_pdf
+    from almlight.modules.verification import case_exchange, export, history, metrics, report_pdf, rollup
     from almlight.modules.verification import service as verification
     from almlight.modules.workflow import engine
 
@@ -609,7 +609,8 @@ def test_viewer_is_required_everywhere_it_matters():
         reports.evaluate, reports.export_xlsx, verification.verification_status, verification.coverage,
         verification.maturity, metrics.coverage, metrics.run_summary, export.run_export_model,
         case_exchange.export_csv, case_exchange.export_xlsx, case_exchange.export_json, collections.export_zip,
-        medini.export_hara, medini.export_fmea, engine._guard_failures,
+        medini.export_hara, medini.export_fmea, engine._guard_failures, history.test_history,
+        rollup.release_verification,
     ]
     for f in functions:
         p = inspect.signature(f).parameters["viewer"]

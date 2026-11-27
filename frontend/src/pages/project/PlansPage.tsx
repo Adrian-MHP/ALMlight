@@ -12,10 +12,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { pk, useItems, usePlan, usePlans, useProjectMutation } from "@/api/hooks";
-import type { Item, PlanDetail, PlanSummary } from "@/api/types";
+import type { Item, PlanDetail, PlanSummary, PlanVerification, RunResult } from "@/api/types";
 import { ItemPicker } from "@/components/ItemPicker";
 import { PageHeader } from "@/components/PageHeader";
-import { TypeBadge } from "@/components/badges";
+import { ItemLink, TypeBadge, VerificationBadge } from "@/components/badges";
+import { RESULT_LABELS } from "@/components/RunParts";
+import { fmtDate } from "@/lib/format";
 import { stateColor } from "@/lib/model";
 import { ItemFormModal } from "./ItemFormModal";
 import { useProjectCtx } from "./ProjectLayout";
@@ -176,6 +178,7 @@ function PlanDetailCard({ releaseKey, plannable }: { releaseKey: string; plannab
   const [metric, setMetric] = useState<"count" | "estimate">("count");
   const [chart, setChart] = useState<"up" | "down">("up");
   if (!data) return null;
+  const hasChildVerification = data.child_plans.some((c) => c.verification);
   const today = [...data.burnup].reverse().find((p) => !p.future)?.date.slice(5);
   const series = data.burnup.map((p) => {
     const done = metric === "count" ? p.done : p.done_estimate;
@@ -217,10 +220,11 @@ function PlanDetailCard({ releaseKey, plannable }: { releaseKey: string; plannab
               curveType="stepAfter" withDots={false} connectNulls={false} tickLine="none" gridAxis="y" withLegend legendProps={{ verticalAlign: "top", height: 30 }}
               referenceLines={today ? [{ x: today, label: tx("Today"), color: "red.5" }] : []} data-testid="burnup" />
           )}
+          {data.verification && <VerificationCard v={data.verification} />}
           {data.child_plans.length > 0 && (
             <Table.ScrollContainer minWidth={560}>
               <Table data-testid="child-plans">
-                <Table.Thead><Table.Tr><Table.Th>{tx("Sub-plan")}</Table.Th><Table.Th>{tx("Dates")}</Table.Th><Table.Th>{tx("Progress")}</Table.Th><Table.Th>{tx("Load")}</Table.Th><Table.Th>{tx("Status")}</Table.Th></Table.Tr></Table.Thead>
+                <Table.Thead><Table.Tr><Table.Th>{tx("Sub-plan")}</Table.Th><Table.Th>{tx("Dates")}</Table.Th><Table.Th>{tx("Progress")}</Table.Th><Table.Th>{tx("Load")}</Table.Th><Table.Th>{tx("Status")}</Table.Th>{hasChildVerification && <Table.Th>{tx("Verification")}</Table.Th>}</Table.Tr></Table.Thead>
                 <Table.Tbody>
                   {data.child_plans.map((c) => (
                     <Table.Tr key={c.key}>
@@ -229,6 +233,16 @@ function PlanDetailCard({ releaseKey, plannable }: { releaseKey: string; plannab
                       <Table.Td w={140}>{c.kind !== "milestone" && <Progress value={c.progress * 100} color="teal" />}</Table.Td>
                       <Table.Td w={150}><LoadBar estimate={c.estimate} capacity={c.capacity} /></Table.Td>
                       <Table.Td><Badge size="sm" className="badge-keep" color={STATUS[c.status].color}>{STATUS[c.status].label}</Badge></Table.Td>
+                      {hasChildVerification && (
+                        <Table.Td data-testid={`child-verification-${c.key}`}>
+                          {c.verification && (
+                            <Group gap={6} wrap="nowrap">
+                              <VerificationBadge status={c.verification.status} />
+                              {c.verification.cases.total > 0 && <Text size="xs" c="dimmed">{c.verification.cases.passed}/{c.verification.cases.total}</Text>}
+                            </Group>
+                          )}
+                        </Table.Td>
+                      )}
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
@@ -239,6 +253,98 @@ function PlanDetailCard({ releaseKey, plannable }: { releaseKey: string; plannab
         <Tabs.Panel value="items"><PlanItems data={data} plannable={plannable} /></Tabs.Panel>
         <Tabs.Panel value="planning"><PlanningBoard plan={data} plannable={plannable} /></Tabs.Panel>
       </Tabs>
+    </Card>
+  );
+}
+
+const VERIFICATION_COLORS = { passed: "green", failed: "red", retest: "orange", not_run: "gray.4" } as const;
+const VERIFICATION_LABELS = { passed: tx("Passed"), failed: tx("Failed"), retest: tx("Re-test"), not_run: tx("Not run") } as const;
+
+/** What the test runs planned into this plan (and its sub-plans) say about the test cases planned there. */
+function VerificationCard({ v }: { v: PlanVerification }) {
+  const c = v.cases;
+  const hidden = v.hidden.cases + v.hidden.runs;
+  const kinds = Object.entries(v.runs.by_kind).filter(([, n]) => n > 0);
+  return (
+    <Card withBorder mb="md" data-testid="plan-verification" data-status={v.status}>
+      <Group justify="space-between" mb={6} align="flex-start">
+        <Group gap="xs">
+          <Text size="xs" tt="uppercase" fw={600} c="dimmed">{tx("Verification")}</Text>
+          <span data-testid="plan-verification-status"><VerificationBadge status={v.status} /></span>
+        </Group>
+        <Text size="xs" c="dimmed" data-testid="plan-verification-summary">
+          {tx("{executed} of {total} test case(s) executed · {pct} % passed", { executed: c.executed, total: c.total, pct: c.pct_passed })}
+          {" · "}{tx("{n} run(s)", { n: v.runs.total })}{kinds.length ? ` (${kinds.map(([k, n]) => `${n} ${k}`).join(", ")})` : ""}
+        </Text>
+      </Group>
+      {c.total === 0 && v.runs.total === 0 ? (
+        <Text size="sm" c="dimmed" data-testid="plan-verification-empty">{tx("No test run or test case is planned into this plan yet.")}</Text>
+      ) : (
+        <>
+          <Progress.Root size="lg" data-testid="plan-verification-bar">
+            {(Object.keys(VERIFICATION_COLORS) as (keyof typeof VERIFICATION_COLORS)[]).map((k) => c[k] > 0 && (
+              <Tooltip key={k} label={`${VERIFICATION_LABELS[k]}: ${c[k]}`}><Progress.Section value={(100 * c[k]) / Math.max(1, c.total)} color={VERIFICATION_COLORS[k]} /></Tooltip>
+            ))}
+          </Progress.Root>
+          <Group gap="md" mt={6}>
+            {(Object.keys(VERIFICATION_COLORS) as (keyof typeof VERIFICATION_COLORS)[]).map((k) => (
+              <Text key={k} size="xs" data-testid={`plan-verification-${k}`}>{VERIFICATION_LABELS[k]}: <b>{c[k]}</b></Text>
+            ))}
+          </Group>
+        </>
+      )}
+      {hidden > 0 && (
+        <Text size="xs" c="dimmed" mt={6} data-testid="plan-verification-hidden">
+          {tx("{cases} test case(s) / {runs} run(s) in projects you cannot read count as not run.", { cases: v.hidden.cases, runs: v.hidden.runs })}
+        </Text>
+      )}
+      {!!v.run_rows?.length && (
+        <Table.ScrollContainer minWidth={520} mt="sm">
+          <Table verticalSpacing={4} fz="xs" data-testid="plan-verification-runs">
+            <Table.Thead><Table.Tr>
+              <Table.Th>{tx("Run")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th ta="right">{tx("Passed")}</Table.Th><Table.Th ta="right">{tx("Failed")}</Table.Th>
+              <Table.Th ta="right">{tx("Not run")}</Table.Th><Table.Th ta="right">{tx("Total")}</Table.Th>
+            </Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {v.run_rows.map((r) => (
+                <Table.Tr key={`${r.project ?? ""}:${r.key}`} data-testid={`plan-run-${r.key}`}>
+                  <Table.Td>
+                    <Group gap={6} wrap="nowrap">
+                      <ItemLink item={{ key: r.key, project_key: r.project }} />
+                      <Text size="xs" lineClamp={1}>{r.title}</Text>
+                      {r.run_kind && <Badge size="xs" variant="light" color="indigo" style={{ textTransform: "none" }}>{r.run_kind}</Badge>}
+                    </Group>
+                  </Table.Td>
+                  <Table.Td>{tm(r.state_label) ?? r.state}</Table.Td>
+                  <Table.Td ta="right">{r.passed}</Table.Td><Table.Td ta="right">{r.failed}</Table.Td>
+                  <Table.Td ta="right">{r.not_run}</Table.Td><Table.Td ta="right">{r.total}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      )}
+      {!!v.failing?.length && (
+        <div data-testid="plan-verification-failing">
+          <Text size="xs" tt="uppercase" fw={600} c="dimmed" mt="sm" mb={4}>{tx("Failing test cases")}</Text>
+          <Table verticalSpacing={4} fz="xs">
+            <Table.Tbody>
+              {v.failing.map((f) => (
+                <Table.Tr key={`${f.project ?? ""}:${f.key}`} data-testid={`plan-failing-${f.key}`}>
+                  <Table.Td w={110}><ItemLink item={{ key: f.key, project_key: f.project }} /></Table.Td>
+                  <Table.Td><Text size="xs" lineClamp={1}>{f.title}</Text></Table.Td>
+                  <Table.Td w={90}><Badge size="xs" color="red" variant="light">{RESULT_LABELS[f.result as RunResult] ?? f.result}</Badge></Table.Td>
+                  <Table.Td w={90}><ItemLink item={{ key: f.run, project_key: f.project }} /></Table.Td>
+                  <Table.Td w={90}><Text size="xs" c="dimmed">{f.executed_at ? fmtDate(f.executed_at) : "–"}</Text></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+          {(v.failing_total ?? 0) > v.failing.length && (
+            <Text size="xs" c="dimmed" mt={4}>{tx("… and {n} more", { n: (v.failing_total ?? 0) - v.failing.length })}</Text>
+          )}
+        </div>
+      )}
     </Card>
   );
 }

@@ -112,6 +112,8 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
         (t("Environment"), run_info["environment"]), (t("Variant"), run_info["variant"]),
         (t("Planned date"), run_info["planned_date"]),
         (t("Template"), run_info["template"]["key"] if run_info["template"] else None)]
+    header_rows += [(t("Selection"), f"run {x['origin']['key']} ({x['count']})")  # test cases taken from earlier runs
+                    for x in summary["sources"] if x.get("origin")]
     header_rows += [(t("Parameter {name}", name=p["key"]), p["value"]) for p in run_info["parameters"]]
     header_rows += [(t("Started"), export._utc(summary["time"]["started_at"])),  # noqa: SLF001
                     (t("Finished"), export._utc(summary["time"]["finished_at"])),  # noqa: SLF001

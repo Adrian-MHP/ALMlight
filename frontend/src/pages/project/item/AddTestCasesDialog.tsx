@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Badge, Button, Card, Checkbox, Group, Modal, Pagination, SegmentedControl, Select, Stack, Table, Tabs, Text, Textarea, Tooltip,
+  Alert, Badge, Button, Card, Checkbox, Group, Modal, MultiSelect, Pagination, SegmentedControl, Select, Stack, Table, Tabs, Text, Textarea, Tooltip, UnstyledButton,
 } from "@mantine/core";
 import { IconInfoCircle, IconPin } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { notifications } from "@mantine/notifications";
 import { api, ApiError } from "@/api/client";
-import { useBaselinesContaining, useDirectory, useItems, useProjectMutation } from "@/api/hooks";
-import type { CandidateStatus, ItemDetail, QueryState, SelectionBody, SelectionCandidate, SelectionResult, TestRecord } from "@/api/types";
+import { useBaselinesContaining, useDirectory, useItems, useProjectMutation, useTestRuns } from "@/api/hooks";
+import type { CandidateStatus, ItemDetail, QueryState, RunResult, SelectionBody, SelectionCandidate, SelectionResult, TestRecord } from "@/api/types";
+import { RUN_RESULTS } from "@/api/types";
 import { ItemLink } from "@/components/badges";
 import { ItemPicker } from "@/components/ItemPicker";
 import { QueryBar } from "@/components/QueryBar";
+import { RESULT_COLORS, RESULT_LABELS } from "@/components/RunParts";
 import { fmtDate } from "@/lib/format";
 import { tx } from "@/lib/i18n";
 import { queryFields } from "@/lib/queryFields";
@@ -29,14 +31,16 @@ const STATUS: Record<CandidateStatus, { label: string; color: string }> = {
   not_a_test_case: { label: tx("not a test case"), color: "gray" },
 };
 
-type Tab = "project" | "spec" | "query";
+type Tab = "project" | "spec" | "query" | "runs";
+/** The regression case: what failed or was blocked in earlier runs is tested again. */
+const DEFAULT_RESULTS: RunResult[] = ["failed", "blocked"];
 
 /** Candidates the apply acts on: new records, and records that only follow the head and are pinned now. */
 const ADDABLE: CandidateStatus[] = ["new", "pinned_existing"];
 const RULES: Record<string, string> = { latest: tx("latest revisions"), released: tx("released revisions only") };
 
-/** Adds test cases to a run from the project's test cases, from a specification (live or on a baseline) or by a query:
- *  every source is previewed with a dry run first, nothing is written before the user confirms. */
+/** Adds test cases to a run from the project's test cases, from a specification (live or on a baseline), by a query or
+ *  from the results of earlier runs (regression): every source is previewed with a dry run first, nothing is written before the user confirms. */
 export function AddTestCasesDialog({ run, records, opened, onClose }: { run: ItemDetail; records: TestRecord[]; opened: boolean; onClose: () => void }) {
   const { key, model } = useProjectCtx();
   const sem = model.config.semantics;
@@ -59,6 +63,12 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
   const [includeObsolete, setIncludeObsolete] = useState(false);
   // query text
   const [ql, setQl] = useState("");
+  // earlier runs
+  const [runMode, setRunMode] = useState<"runs" | "release">("runs");
+  const [fromRuns, setFromRuns] = useState<string[]>([]);
+  const [fromRelease, setFromRelease] = useState<string | null>(null);
+  const [subreleases, setSubreleases] = useState(true);
+  const [runResults, setRunResults] = useState<RunResult[]>(DEFAULT_RESULTS);
 
   const inRun = useMemo(() => new Set(records.map((r) => r.test_case)), [records]);
   const releases = useItems(key, { type: model.releaseType ? [model.releaseType.key] : [], limit: 200 }, opened && !!model.releaseType).data?.items ?? [];
@@ -66,6 +76,7 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
     releases: releases.map((r) => ({ value: r.key, label: `${r.key} — ${r.title}` })) }), [model, users, releases, sem.test_case_types]);
   const { data: list, isFetching } = useItems(key, { q: query.q || undefined, conditions: query.conditions, type: sem.test_case_types, sort: "key",
     limit: PAGE, offset: (page - 1) * PAGE }, opened && tab === "project");
+  const earlierRuns = useTestRuns(key, { limit: 200 }, opened && tab === "runs").data ?? [];
   const baselines = useBaselinesContaining(key, mode === "baseline" ? doc : null).data ?? [];
 
   // structural roots a run can be selected from: documents and headings
@@ -75,9 +86,10 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
     return docs.length ? docs : [...structural];
   }, [model, sem.heading_type]);
 
-  useEffect(() => { setPreview(null); setTicked(new Set()); }, [tab, doc, mode, baseline, applyVariant, includeObsolete, ql, pin, checked, allMatching, query]);
+  useEffect(() => { setPreview(null); setTicked(new Set()); }, [tab, doc, mode, baseline, applyVariant, includeObsolete, ql, pin, checked, allMatching, query,
+    runMode, fromRuns, fromRelease, subreleases, runResults]);
   useEffect(() => { setBaseline(null); }, [doc, mode]);
-  useEffect(() => { if (opened) { setPreview(null); setChecked(new Set()); setAllMatching(false); } }, [opened]);
+  useEffect(() => { if (opened) { setPreview(null); setChecked(new Set()); setAllMatching(false); setRunResults(DEFAULT_RESULTS); } }, [opened]);
 
   const frozenByBaseline = tab === "spec" && mode === "baseline";
   const body = (): SelectionBody | null => {
@@ -89,6 +101,10 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
     if (tab === "spec") {
       if (!doc || (mode === "baseline" && !baseline)) return null;
       return { source: "document", document: doc, baseline: mode === "baseline" ? baseline : null, apply_variant: applyVariant, include_obsolete: includeObsolete, ...base };
+    }
+    if (tab === "runs") {
+      if (runMode === "runs" ? !fromRuns.length : !fromRelease) return null;
+      return { source: "run", run: runMode === "runs" ? { runs: fromRuns, results: runResults } : { release: fromRelease!, subreleases, results: runResults }, ...base };
     }
     return ql.trim() ? { source: "query", query: { ql: ql.trim(), type: sem.test_case_types }, ...base } : null;
   };
@@ -109,6 +125,7 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
     onSuccess: () => onClose(),
   });
 
+  const fromRun = preview?.source === "run";
   const addable = preview?.candidates.filter((c) => ADDABLE.includes(c.status)) ?? [];
   const toAdd = addable.filter((c) => ticked.has(c.key)).length;
   const pageKeys = (list?.items ?? []).filter((i) => !inRun.has(i.key)).map((i) => i.key);
@@ -126,6 +143,7 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
             <Tabs.Tab value="project" data-testid="add-tab-project">{tx("Project test cases")}</Tabs.Tab>
             <Tabs.Tab value="spec" data-testid="add-tab-spec">{tx("From specification")}</Tabs.Tab>
             <Tabs.Tab value="query" data-testid="add-tab-query">{tx("By query")}</Tabs.Tab>
+            <Tabs.Tab value="runs" data-testid="add-tab-runs">{tx("From earlier runs")}</Tabs.Tab>
           </Tabs.List>
 
           <Tabs.Panel value="project">
@@ -196,6 +214,38 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
             <Textarea label={tx("Query")} autosize minRows={2} value={ql} onChange={(e) => setQl(e.currentTarget.value)} data-testid="add-ql"
               placeholder="state:ready test_level:system" description={tx("Query language, as in the item list; only test cases are selected")} />
           </Tabs.Panel>
+
+          <Tabs.Panel value="runs">
+            <Stack gap="xs">
+              <SegmentedControl value={runMode} onChange={(v) => setRunMode(v as "runs" | "release")} data-testid="runs-mode"
+                data={[{ value: "runs", label: tx("Chosen runs") }, { value: "release", label: tx("Runs of a release") }]} />
+              {runMode === "runs" ? (
+                <MultiSelect label={tx("Earlier runs")} placeholder={fromRuns.length ? undefined : tx("Choose runs")} searchable clearable maxValues={50}
+                  value={fromRuns} onChange={setFromRuns} data-testid="runs-select" nothingFoundMessage={tx("No matching items")}
+                  data={earlierRuns.filter((r) => r.key !== run.key).map((r) => ({ value: r.key, label: `${r.key} — ${r.title}` }))}
+                  description={tx("The test cases of these runs are selected, filtered by their result in the run")} />
+              ) : (
+                <>
+                  <Select label={tx("Release")} placeholder={tx("Choose a release")} searchable clearable value={fromRelease} onChange={setFromRelease} data-testid="runs-release"
+                    data={releases.map((r) => ({ value: r.key, label: `${r.key} — ${r.title}` }))}
+                    description={tx("The runs planned into this release are used")} />
+                  <Checkbox size="xs" label={tx("Include sub-releases")} checked={subreleases} onChange={(e) => setSubreleases(e.currentTarget.checked)} data-testid="runs-subreleases" />
+                </>
+              )}
+              <div>
+                <Text size="sm" fw={500} mb={4}>{tx("Take over cases with the result")}</Text>
+                <Group gap="xs" data-testid="runs-results">
+                  {RUN_RESULTS.map((r) => (
+                    <UnstyledButton key={r} data-testid={`runs-result-${r}`} aria-pressed={runResults.includes(r)}
+                      onClick={() => setRunResults(runResults.includes(r) ? runResults.filter((x) => x !== r) : [...runResults, r])}>
+                      <Badge color={RESULT_COLORS[r]} variant={runResults.includes(r) ? "filled" : "light"} style={{ cursor: "pointer" }}>{RESULT_LABELS[r]}</Badge>
+                    </UnstyledButton>
+                  ))}
+                </Group>
+                {runResults.length === 0 && <Text size="xs" c="orange" mt={4} data-testid="runs-no-filter">{tx("No result chosen: every test case of these runs is taken over.")}</Text>}
+              </div>
+            </Stack>
+          </Tabs.Panel>
         </Tabs>
 
         <Checkbox size="xs" checked={pin || frozenByBaseline} disabled={frozenByBaseline} onChange={(e) => setPin(e.currentTarget.checked)} data-testid="add-pin"
@@ -209,6 +259,8 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
                 <Text size="sm" fw={600}>{tx("Preview")}</Text>
                 {preview.document && <Badge variant="light" style={{ textTransform: "none" }}>{preview.document.key}</Badge>}
                 {preview.baseline && <Badge variant="light" color="violet" leftSection={<IconPin size={10} />} style={{ textTransform: "none" }}>{preview.baseline.name}</Badge>}
+                {preview.release && <Badge variant="light" color="indigo" style={{ textTransform: "none" }}>{preview.release.key}</Badge>}
+                {(preview.from_runs ?? []).map((r) => <Badge key={r.key} variant="light" color="gray" style={{ textTransform: "none" }} data-testid={`preview-from-${r.key}`}>{r.key}</Badge>)}
               </Group>
               <Group gap={6}>
                 {(Object.entries(preview.counts ?? {}) as [CandidateStatus, number][]).filter(([, n]) => n > 0).map(([k, n]) => (
@@ -219,10 +271,10 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
             {preview.truncated && <Alert color="orange" py={4} icon={<IconInfoCircle size={14} />}>{tx("The result was cut off; refine the selection.")}</Alert>}
             <Table.ScrollContainer minWidth={560} mah={260}>
               <Table stickyHeader verticalSpacing={4}>
-                <Table.Thead><Table.Tr><Table.Th w={34} /><Table.Th w={40}>#</Table.Th><Table.Th w={100}>{tx("Test case")}</Table.Th><Table.Th>{tx("Title")}</Table.Th><Table.Th w={150}>{tx("Status")}</Table.Th><Table.Th w={150}>{tx("Version")}</Table.Th></Table.Tr></Table.Thead>
+                <Table.Thead><Table.Tr><Table.Th w={34} /><Table.Th w={40}>#</Table.Th><Table.Th w={100}>{tx("Test case")}</Table.Th><Table.Th>{tx("Title")}</Table.Th><Table.Th w={150}>{tx("Status")}</Table.Th><Table.Th w={150}>{tx("Version")}</Table.Th>{fromRun && <Table.Th w={150}>{tx("Taken from")}</Table.Th>}</Table.Tr></Table.Thead>
                 <Table.Tbody>
-                  {preview.candidates.map((c, i) => <PreviewRow key={c.key} c={c} n={i + 1} ticked={ticked.has(c.key)} onToggle={() => toggleTicked(c.key)} />)}
-                  {preview.candidates.length === 0 && <Table.Tr><Table.Td colSpan={6}><Text c="dimmed" ta="center" py="sm">{tx("No test cases found.")}</Text></Table.Td></Table.Tr>}
+                  {preview.candidates.map((c, i) => <PreviewRow key={c.key} c={c} n={i + 1} showOrigin={fromRun} ticked={ticked.has(c.key)} onToggle={() => toggleTicked(c.key)} />)}
+                  {preview.candidates.length === 0 && <Table.Tr><Table.Td colSpan={fromRun ? 7 : 6}><Text c="dimmed" ta="center" py="sm">{tx("No test cases found.")}</Text></Table.Td></Table.Tr>}
                 </Table.Tbody>
               </Table>
             </Table.ScrollContainer>
@@ -239,7 +291,7 @@ export function AddTestCasesDialog({ run, records, opened, onClose }: { run: Ite
   );
 }
 
-function PreviewRow({ c, n, ticked, onToggle }: { c: SelectionCandidate; n: number; ticked: boolean; onToggle: () => void }) {
+function PreviewRow({ c, n, ticked, onToggle, showOrigin }: { c: SelectionCandidate; n: number; ticked: boolean; onToggle: () => void; showOrigin: boolean }) {
   const st = STATUS[c.status] ?? { label: c.status, color: "gray" };
   const addable = ADDABLE.includes(c.status);
   const newer = c.current_version && c.current_version !== c.version;
@@ -256,6 +308,16 @@ function PreviewRow({ c, n, ticked, onToggle }: { c: SelectionCandidate; n: numb
           {newer && <Tooltip label={tx("Test case is now {v} — this record executes {w}", { v: c.current_version, w: c.version })}><Badge size="xs" color="orange">{tx("now {v}", { v: c.current_version })}</Badge></Tooltip>}
         </Group>
       </Table.Td>
+      {showOrigin && (
+        <Table.Td>
+          {c.origin && (
+            <Group gap={4} wrap="nowrap" data-testid={`preview-origin-${c.key}`}>
+              <Text size="xs" className="item-key">{c.origin.run}</Text>
+              <Badge size="xs" variant="light" color={RESULT_COLORS[c.origin.result]}>{RESULT_LABELS[c.origin.result]}</Badge>
+            </Group>
+          )}
+        </Table.Td>
+      )}
     </Table.Tr>
   );
 }

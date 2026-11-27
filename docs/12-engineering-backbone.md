@@ -10,9 +10,9 @@ model (see [ADR-0023](adr/0023-backbone-features-on-the-generic-model.md)), so i
 | [Notifications](#121-notifications-watching-and-mentions) | Watch items/documents, @mentions, approval and owner notifications, live toasts, e-mail digests | Bell in the header, *Watch* on items and documents, account page |
 | [Saved views](#122-saved-views-traceability-gaps-and-export) | Personal and shared filters, traceability-gap filters, export of the current view | *Items* → *Views*, *Export* |
 | [Computed fields](#123-computed-fields-and-bounds) | Formulas (e.g. RPN) and classification bands, min/max limits, live preview in forms | Information model |
-| [Test execution](#124-step-by-step-test-execution-and-defects) | Test steps, step-wise execution with actual results, defect from a failed step | Test cases, test runs → *Test records* |
+| [Test execution](#124-step-by-step-test-execution-and-defects) | Test steps, step-wise execution with actual results, defect from a failed step, result history per test case, regression runs built from earlier runs | Test cases (tab *Test history*), test runs → *Test records* |
 | [Risk management](#125-risk-management-fmea) | FMEA risks with S/O/D, RPN and level, mitigation links, risk matrix before/after mitigation | *Risks* |
-| [Release planning](#126-release-planning) | Releases/milestones with timeline, progress, schedule status, burn-up; planning items | *Plans* |
+| [Release planning](#126-release-planning) | Releases/milestones with timeline, progress, schedule status, burn-up; planning items; test verification roll-up | *Plans* |
 | [Bill of materials](#127-bill-of-materials-effectivity-and-where-used) | Multi-level BOM with quantities, units, find numbers, effectivity, roll-up, Excel/CSV, where-used | *Structure* → *BOM*, item tab *Where used* |
 | [File management](#128-file-management-check-out-and-check-in) | Check-out/check-in, file revisions with history, preview, release blocked while checked out | Item tab *Files*, home page |
 | [Word templates](#129-word-templates-corporate-design) | Export documents into the customer's own .docx/.dotx template | *Settings* → *Import / Export*, document *Export* |
@@ -94,7 +94,8 @@ Field definitions in the information model can now be calculated:
 - **Selection** ([ADR-0037](adr/0037-test-run-selection-pinning-and-templates.md)): test cases come into a run by key
   (the project's test cases), from a **specification** (live, in document order with nested sections, optionally
   filtered by the run's variant) or by a **query**. A preview shows what would be added; cases already in the run are
-  skipped. Every record remembers where it came from.
+  skipped. Every record remembers where it came from. A fourth source, **earlier runs**, is described under
+  [Regression across runs and releases](#regression-across-runs-and-releases).
 - **Frozen on a baseline:** choosing a baseline of the specification pins each record to the version the baseline holds.
   Later edits of the live test case do not change the run; the record is marked *outdated* (informational) when the
   head has moved on. Records without a baseline run on the current version until their first result and then keep it.
@@ -158,6 +159,71 @@ and the failed steps with expected and actual result; `steps=all` lists all step
 coverage and a sign-off block with prepared by, reviewed by and date. It is written from the same model as the Excel and
 JSON exports and has no charts, templates or signatures.
 
+### Regression across runs and releases
+
+[ADR-0042](adr/0042-regression-across-runs-and-releases.md) adds three things to the selection of ADR-0037 and a fourth to the plan (see [12.6](#126-release-planning)).
+They need no new table and no new configuration: they read the test records, the run type, the `planned in` link and
+the release type that the model already binds. The *Test history* tab is offered on test cases when the model has a test
+run type.
+
+**Result history per test case.** The tab *Test history* on a test case lists every record of that case across all runs
+of the project, newest executed first and not-yet-run records last. Each row shows the run (key, title, kind, build,
+environment, variant), the release or releases the run is planned into, the result, the version of the case that was
+tested and whether the case has changed since (*outdated*), whether the record is pinned and where it came from, the
+tester, date, duration, comment and the defect. Result chips filter by result; a release filter, with or without its
+sub-releases, keeps only the runs planned into that scope. The chips show the counts of the case in that scope, so
+choosing one does not make the others disappear. A line shows when the case last passed and last failed; a blocked
+result does not count as *failed* there. Runs are always those of the case's own project. The one thing that can lie in
+another project is the release a run is planned into: a reader who cannot read that project sees
+`{"project": "PLAT", "redacted": true}` in its place, and the row, the total and the counts are the same for every
+reader ([ADR-0041](adr/0041-cross-project-links-are-redacted-for-readers-without-access.md)). Deleted runs are not
+listed.
+
+**Selection source `run`.** In *Add test cases* the tab *From earlier runs* builds a regression run from named earlier
+runs, or from every run planned into a release (optionally with its sub-releases), filtered by result. The dialog
+starts with *failed* and *blocked* ticked, the question a regression run usually asks. Clearing the chips copies every
+case of those runs; the dialog says so. The preview is the same dry run as for the other sources and
+names, per case, the run and result it was taken from.
+
+- **One result per case.** Each case is judged once, by the same rule as a requirement's verification status
+  (ADR-0037): the newest executed record on the case's current version, otherwise the newest executed record (a pass
+  on an older version then reads as *retest*, a failure stays *failed*); a case with no executed record in those runs
+  is judged by a not-run record. A case that failed in an early run and passed in a later one on the same version is
+  therefore not selected for *failed*.
+- **At head, unpinned.** The case enters the new run at its **current version** and follows the head until it has a
+  result (`pin` freezes the head). The pin and the version of the earlier record are deliberately not inherited: a
+  regression run exists to test what the case says now, and a copied pin would test stale content and read as
+  *retest*. The record's source is `run` and it points at the run that holds the deciding record.
+- **The filter reads the raw verdict.** `results` is matched against the result recorded in the deciding record, while
+  the plan roll-up and the verification status report a derived status. A case that passed on an older version and has
+  changed since is selected by `results: ["passed"]` and is read by the roll-up as *retest*. That is intended, because
+  a regression run exists to re-test exactly those cases, but the two words do not mean the same thing.
+- **Skipped counts as not run**, as in every other view: `results: ["not_run"]` also selects a case whose deciding
+  result is *skipped*, and `results: ["skipped"]` still selects it by its own name.
+- **Limits.** Named runs: at most 50 (422 above). A release: at most 100 runs are read; more is refused with 422
+  instead of silently reading part of them. Cases are cut at 5000 candidates, as for a query, and the preview says so
+  (`truncated`). The run being filled is refused when named as its own source and left out when it is planned into
+  the release it samples from. Runs of other projects are never sources; they hold other projects' cases. Obsolete
+  cases are skipped, as for the other sources (`include_obsolete` in the API; the dialog has no checkbox for it on this
+  tab).
+- **Still a snapshot.** Nothing re-runs the selection when a release gets a new run or a case fails again. There is
+  no standing rule, and a run template's selection rule can still only name a specification or a query.
+
+**Adding the same cases to several runs.** In the item list, with test cases ticked (or *select all matching*), the
+bulk bar offers *Add to test runs*: the user picks up to 20 runs that can still take cases, previews, and applies. A
+problem with the request itself (an unknown run or test case, a bad document or query) refuses the whole call and
+writes nothing. A problem with one run is reported for that run and the others are filled: a completed or aborted
+run, a run that would exceed 5000 cases or a case added concurrently comes back `refused` with its reason, and each run
+is all-or-nothing in its own savepoint. Callers who need all or none run the preview first, which reports every
+refusal an apply would meet. Each run that changes writes its usual audit entry; one more entry for the whole action
+appears in the project feed.
+
+**Provenance in exports.** A record taken from an earlier run carries `origin: {key, title}` in the records and in the
+run summary's selection sources. `document` (the specification) is now only set for the sources `document` and
+`baseline`; before, it was the only provenance field. The Excel, CSV and JSON exports and the PDF report gained a
+`source_run` value (an appended column in the record table, so readers that address existing columns by position keep
+working). The offline import ignores it.
+
 ## 12.5 Risk management (FMEA)
 
 ![Risk matrix and register](images/risks.png)
@@ -182,6 +248,37 @@ JSON exports and has no charts, templates or signatures.
   state), the expected progress by today and a schedule status — *on track*, *at risk* (more than 15 points behind
   the time elapsed), *overdue*, *done*. The detail shows a **burn-up** (done vs. scope per day) and the planned items;
   items are planned from there. The item list filters by release.
+- **Verification roll-up** ([ADR-0042](adr/0042-regression-across-runs-and-releases.md)). When the model has a test run type and a `planned in` link that admits runs
+  or test cases, the plan detail has a *Verification* card, and so does each child plan in the detail. Without a run
+  type there is no card and no `verification` key in the response.
+  - *What is counted.* The test cases planned into the plan and its sub-plans, plus every case that has a record in a
+    run planned there, once each (deleted cases are left out; obsolete ones are not). The result of a case is taken
+    only from the runs planned into that scope, by the rule of ADR-0037: the newest executed record on the current
+    version, otherwise the newest executed one (a pass on an older version reads as *retest*). A case that passed in
+    some run outside the scope is *not run* for this release; the question is whether it was verified for the release.
+  - *Status and vocabulary.* The same words as a requirement's verification status: `failed` (a failed or blocked
+    result) over `retest` over `not_run` (no result, or skipped) over `passed`; the plan's `status` is the worst one,
+    or `none` when nothing is planned. The detail adds one row per run (results counted per run) and the failing cases
+    with the run that decided them, capped at 100 and 50.
+  - *What a reader cannot see.* A test case of a project the reader cannot read is counted in the total and as **not
+    run**, and in `hidden.cases`; a run of such a project contributes no cases, because they are unknowable, and is
+    counted in `hidden.runs`. Neither is named, and `status` is never `passed` while anything is hidden. The card says
+    "N test case(s) / M run(s) in projects you cannot read count as not run."
+  - *This differs from the progress figure on purpose.* Progress (items in a released or closed state) drops items the
+    reader cannot read, because their state is theirs to show. The roll-up counts them as not run, so that nobody who
+    cannot see everything is told a release is verified. The total of the roll-up can therefore exceed the number of
+    test cases the reader can list in the plan, and two readers can see different totals for the same plan. Details:
+    [9.16](09-api-and-integrations.md#916-test-runs-selection-pinning-metrics-exports-and-templates) and
+    [9.17](09-api-and-integrations.md#917-cross-project-links-and-access).
+  - *Limits.* It is computed on request, on the detail call only; the plan list and the timeline do not carry it. The
+    child plans in the detail carry the block without run rows and failing cases, and the screen shows their status
+    and the cases passed out of the total.
+    Work executed in a run that is not planned into the release does not count for it. A case that passed and was
+    edited afterwards reads *retest* for as long as nothing re-tests it, which is the point. There is no "as of a
+    baseline" roll-up and no variant filter.
+  - *Per-run counts.* In a run row, `failed` includes blocked and `not_run` includes skipped, so that passed, failed
+    and not run add up to the total; `executed` there counts every record with a result other than *not run*, skipped
+    included, whereas the case counts of the card treat skipped as not run.
 
 ## 12.7 Bill of materials, effectivity and where-used
 

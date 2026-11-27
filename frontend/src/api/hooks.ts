@@ -11,7 +11,7 @@ import type {
   TreeNode, UserRef, VerificationInfo, Version, BranchInfo, MergePreview, Report, ReportSummary, ReportTemplate,
   ReportWidget, WidgetData, DocSnapshot, DocHistory, DocStateRef, CompareResult, CommentThread, DocCollection, RecycledItem,
   NotificationList, SavedQuery, RiskOverview, Bom, WhereUsed, Plans, PlanDetail, TemplateUpdates, FileRevision, MyCheckout, DocTemplateInfo, QNode, Board, ItemWork, Timesheet, Resources, Timeline,
-  EvidenceView, ChainList, ChainDetail, Shelf, RunSummary, RunListRow, RunPage, BaselineChoice,
+  EvidenceView, ChainList, ChainDetail, Shelf, RunSummary, RunListRow, RunPage, BaselineChoice, TestHistory, RunResult,
 } from "./types";
 import type { Repo } from "./types";
 import type { CaseImportReport, CiImportReport, ImportResultsReport } from "./types";
@@ -162,6 +162,20 @@ export function useTestRunPage(key: string, f: RunFilter = {}, enabled = true) {
 /** The runs of a project with their progress. */
 export function useTestRuns(key: string, f: RunFilter = {}, enabled = true) {
   return useQuery<RunPage, ApiError, RunListRow[]>({ ...runPageQuery(key, f), enabled, select: (r) => r.items });
+}
+
+export interface HistoryFilter { result?: RunResult[]; release?: string | null; subreleases?: boolean; limit?: number; offset?: number }
+
+/** Every result of one test case across the runs of its project, newest first (the result filter acts on `items` and
+ *  `total`, the release filter also on the `summary`). */
+export function useTestHistory(key: string, itemKey: string, f: HistoryFilter = {}, enabled = true) {
+  return useQuery<TestHistory, ApiError>({
+    queryKey: pk(key, "item", itemKey, "test-history", f),
+    queryFn: () => api.get(`/projects/${key}/items/${itemKey}/test-history${qs({
+      result: f.result, release: f.release, subreleases: f.release ? f.subreleases ?? true : undefined, limit: f.limit ?? 50, offset: f.offset ?? 0 })}`),
+    placeholderData: (prev) => prev,
+    enabled,
+  });
 }
 
 /** Baselines that contain an item (the specification a run is selected from). */

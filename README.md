@@ -81,6 +81,11 @@ ALMlight.)*
   results also from TestNG, NUnit, xUnit.net, TRX, Robot Framework and Cucumber, offline execution through an Excel
   round trip into the same run (stale files cannot overwrite online results), test cases with steps as Excel/CSV/JSON,
   a PDF test report, re-test detection, and maturity per system element (specified / realised / verified / validated).
+- **Regression across runs and releases**: build a run from what failed (or was blocked) in earlier runs or in
+  everything planned into a release, put the same test cases into several runs in one action, read the whole result
+  history of a test case, and see on a release whether the tests planned into it pass. Counted by the one rule behind
+  a requirement's verification status; whatever the reader may not see counts as not run
+  ([ADR-0042](docs/adr/0042-regression-across-runs-and-releases.md), [guide](docs/12-engineering-backbone.md)).
 - **Safety & security templates**: five process templates oriented to ISO 26262 (with SOTIF), ISO/SAE 21434 (TARA with
   assurance levels and vulnerability management), IEC 62443 and IEC 61508, plus a combined automotive one — chains
   from hazard or threat to goal, requirement, control and evidence, gap queries, and **rating matrices** (a risk value
@@ -269,7 +274,7 @@ calculator.
 | [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
 | [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
 | [Safety & security library](docs/23-safety-security-library.md) | Five process templates oriented to ISO 26262, ISO/SAE 21434, IEC 62443 and IEC 61508: chains, rating tables to calibrate, gap queries, limits |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0041 |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0042 |
 
 ## Technology
 
@@ -286,17 +291,24 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 940 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 987 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 134 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 146 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.12.1: fixes on top of 0.12.0 — the **far end of a link into a project you cannot read is redacted** everywhere
-it could surface (links, verification and coverage, impact, suspects, tree, BOM, plans, history, exports, ReqIF, live
-events, notifications, the assistant; [guide](docs/09-api-and-integrations.md#917-cross-project-links-and-access),
+Version 0.13.0: **regression testing across runs and releases** — a test run is built from the outcome of earlier
+runs (named, or every run planned into a release and its sub-releases, filtered by result such as failed or blocked; the
+cases enter at the current version), the same test cases are added to up to 20 runs in one action with a per-run report,
+a test case has a **test history** tab with every result across runs and releases, and a release shows a **verification
+roll-up** on its detail page (cases passed / failed / retest / not run, runs by kind, the failing cases). Cases and runs
+of projects you cannot read count as not run and are never named; the test export has a `source_run` column
+([guide](docs/12-engineering-backbone.md), [ADR-0042](docs/adr/0042-regression-across-runs-and-releases.md)); no
+database migration. Version 0.12.1: fixes on top of 0.12.0 — the **far end of a link into a project you cannot read is
+redacted** everywhere it could surface (links, verification and coverage, impact, suspects, tree, BOM, plans, history,
+exports, ReqIF, live events, notifications, the assistant; [guide](docs/09-api-and-integrations.md#917-cross-project-links-and-access),
 [ADR-0041](docs/adr/0041-cross-project-links-are-redacted-for-readers-without-access.md)); a **change order no longer
 releases or obsoletes items of another project** (they are listed to be released in their own project); the new-item
 form shows the model's default values at once, so computed ratings are visible while typing. Version 0.12.0:

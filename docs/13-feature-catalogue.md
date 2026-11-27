@@ -1,6 +1,6 @@
 # 13 Feature catalogue — Ariadne compared with an enterprise engineering backbone
 
-This catalogue lists what Ariadne 0.12 delivers, grouped by the capability areas customers know from the enterprise
+This catalogue lists what Ariadne 0.13 delivers, grouped by the capability areas customers know from the enterprise
 suites: **Polarion ALM** for requirements, tests, documents and process, and **Teamcenter** for product structure,
 change and data management. The reference column describes the capability as users of those suites expect it; it is
 an orientation based on publicly documented functionality, not a feature-by-feature statement about a specific
@@ -10,7 +10,7 @@ release of those products.
 
 ## 13.1 Summary
 
-| Capability area | Reference | Ariadne 0.12 |
+| Capability area | Reference | Ariadne 0.13 |
 |---|---|---|
 | Requirements & live documents | Polarion | ● |
 | Traceability & impact analysis | Polarion | ● |
@@ -95,8 +95,11 @@ release of those products.
 | Run reports | Polarion test run report | ● | Excel, CSV, JSON (formula-injection safe) and a PDF report: header, summary, results, findings with failed steps and defects, requirement coverage, sign-off block; no charts, report templates or e-signatures |
 | Offline execution round trip | Polarion Excel round trip, Xray/TestRail-style spreadsheets | ● | The run's Excel export is the form; the filled-in file goes back into the same run by test case key, with a preview. Origin hashes tell a stale file from a tester's change: conflicts with results entered online meanwhile are held back unless overwritten. The importing user is the executor; a blank cell never clears a value; a different tester per row is not supported |
 | Test specification exchange with steps | Polarion Excel import/export, TestRail and Xray case import | ● | Excel, CSV and JSON, one row per step; update by key, create below a document, all-or-nothing, frozen or change-controlled cases refused; no rename, move or delete by file, no baseline export |
+| Result history per test case | Polarion, TestRail, Xray test result history | ● | Tab *Test history*: every record of the case across the project's runs, newest first, with run, release, result, tested version and *outdated*, tester, duration, comment and defect; filter by result and release (with sub-releases), counts and last passed / last failed. Redacted release far end for readers without access to that project (ADR-0041). No cross-project runs, no variant filter, no export of the history |
+| Regression run from earlier results | TestRail, Xray re-test of failed cases | ● | Selection source `run`: failed or blocked (any result filter) cases of named runs or of a release's runs enter a new run at the current version, unpinned, with the run they came from recorded; preview first. A case that failed and then passed in a later run of the scope is not picked for *failed*. A one-off snapshot (see the re-sync row); no "failed at least once" mode |
+| Verification roll-up of a release | Polarion Plans, test-run summaries | ● | Plan detail: status, cases passed / failed / retest / not run, runs by kind, per-run results and the failing cases, over the release and its sub-releases. Cases in projects the reader cannot read count as not run, so the status is never *passed* while anything is hidden. Computed on request on the detail only; no as-of-baseline roll-up |
 | CI result formats (TestNG, NUnit, xUnit.net, TRX, Robot Framework, Cucumber) | Polarion importers, Xray/TestRail CI integrations | ● | One importer, format detected from the file, preview with `dry_run`; hardened XML/JSON parsing with caps. Result files of single test-management tools, Allure and TAP are not read |
-| Polarion "automatic" selection (re-sync) | Polarion | ○ | Selection is a snapshot; an explicit "add missing" is a later step |
+| Polarion "automatic" selection (re-sync) | Polarion | ◐ | Selection is still a snapshot, taken on request. What exists: the same selection can be applied again to add the cases that are missing (cases already in the run are skipped), a run can be filled from earlier runs, or from every run planned into a release, filtered by result (`run` source), and one selection can be added to up to 20 runs in one action. Not built: a standing or auto-sync rule that re-selects when a release or a specification changes, a one-click re-sync from the provenance stored on the records, and a `run` rule on run templates (their rule is still a specification or a query) |
 
 ## 13.6 Risk management
 
@@ -126,6 +129,7 @@ release of those products.
 | Time recording, weekly timesheet, spent/remaining effort | Polarion work records, Teamcenter timesheets | ● | Records visible to author and managers, totals to all |
 | Resource load per person and week, capacity | Teamcenter resource graph | ● | Hours per day per member; overloads with the tasks behind them |
 | Resource levelling | Teamcenter, MS Project | ● | Greedy, keeps dependencies, preview; no skills/calendars per person (◐) |
+| Verification status of a release | Polarion Plans | ● | The plan detail rolls up the test runs and test cases planned into the release and its sub-plans (see 13.5). Unlike the progress figure it counts what the reader cannot see as *not run* instead of dropping it, so its total can differ from the number of items listed |
 
 ## 13.8 Change management
 

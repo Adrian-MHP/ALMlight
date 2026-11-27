@@ -56,7 +56,8 @@ backend/almlight/
     workflow/      workflow engine, guards, effects, approvals, e-signatures
     baselines/     snapshots, compare
     variants/      expressions (parser), feature model, validation, 150% resolve
-    verification/  test records and their selection (keys, document, baseline, query), run templates, metrics and
+    verification/  test records and their selection (keys, document, baseline, query, earlier runs), run templates,
+                   result history per case, multi-run assign, verification roll-up of a release, metrics and
                    exports, JUnit import, verification status, coverage, maturity
     io/            CSV/Excel, ReqIF export/import, Word/PDF rendering, project archive
     reports/       user-defined reports (widgets), KPI calculations, templates

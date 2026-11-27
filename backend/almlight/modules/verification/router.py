@@ -99,8 +99,9 @@ def add_records(project_key: str, run_key: str, body: AddCasesIn, user: User = D
 def select_cases(project_key: str, run_key: str, body: SelectionIn,
                  dry_run: bool = Query(default=True, description="true (default): preview only; false: add"),
                  user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Sources: ``keys``, ``document`` (live, or frozen on a ``baseline``), ``query``. A selection from a baseline
-    pins every record to the baseline's version; ``pin`` freezes the current versions of any source."""
+    """Sources: ``keys``, ``document`` (live, or frozen on a ``baseline``), ``query``, or earlier runs (``run``: named
+    ``runs``, or the runs of a ``release``, filtered by their latest result). A selection from a baseline pins every
+    record to the baseline's version; ``pin`` freezes the current versions of any source."""
     project = get_project(db, project_key, user, "contributor")
     run = service.require_run(db, project, run_key)
     if dry_run:
@@ -256,7 +257,9 @@ def maturity(project_key: str, type: str | None = None, variant: str | None = No
 
 # Sub-routers (kept in their own files so they can be built independently); included last so the literal paths above
 # keep their order.
-from almlight.modules.verification import router_ci, router_exchange  # noqa: E402
+from almlight.modules.verification import router_assign, router_ci, router_exchange, router_history  # noqa: E402
 
 router.include_router(router_exchange.router)
 router.include_router(router_ci.router)
+router.include_router(router_history.router)
+router.include_router(router_assign.router)

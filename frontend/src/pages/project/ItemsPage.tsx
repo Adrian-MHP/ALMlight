@@ -5,12 +5,13 @@ import {
 } from "@mantine/core";
 import {
   IconArrowDown, IconArrowUp, IconBookmark, IconColumns, IconDeviceFloppy, IconDots, IconDownload, IconEdit, IconEye,
-  IconEyeOff, IconLayoutSidebarRight, IconLink, IconPlus, IconRoute, IconTarget, IconTrash,
+  IconEyeOff, IconLayoutSidebarRight, IconLink, IconPlayerPlay, IconPlus, IconRoute, IconTarget, IconTrash,
 } from "@tabler/icons-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, downloadUrl, qs } from "@/api/client";
 import { useDirectory, useItems, useProjectMutation, useSavedQueries } from "@/api/hooks";
 import type { FieldDef, Item, QNode, QueryState, SavedQuery } from "@/api/types";
+import { AssignToRunsDialog } from "@/components/AssignToRunsDialog";
 import { BulkModal, type BulkAction } from "@/components/BulkEdit";
 import { ItemPreview } from "@/components/ItemPreview";
 import { ItemLink, StateBadge, TypeBadge } from "@/components/badges";
@@ -123,11 +124,16 @@ export function ItemsPage() {
 
   // --- selection & bulk ---------------------------------------------------------------------------------
   const [bulk, setBulk] = useState<BulkAction | null>(null);
+  const [assigning, setAssigning] = useState(false);
   const pageKeys = data?.items.map((i) => i.key) ?? [];
   const allOnPage = pageKeys.length > 0 && pageKeys.every((k) => selected.has(k));
   const someOnPage = pageKeys.some((k) => selected.has(k));
   const selectionCount = allMatching ? data?.total ?? 0 : selected.size;
   const selectionTypes = allMatching ? types : Array.from(new Set((data?.items ?? []).filter((i) => selected.has(i.key)).map((i) => i.type_key)));
+  // test cases can be added to several test runs at once, from a hand-picked or a whole-query selection
+  const sem = model.config.semantics;
+  const onlyTestCases = selectionTypes.length > 0 && selectionTypes.every((t) => sem.test_case_types.includes(t));
+  const canAssign = can("contributor") && !!sem.test_run_type && !!model.type(sem.test_run_type) && onlyTestCases;
   const toggle = (k: string) => { const s = new Set(selected); if (s.has(k)) s.delete(k); else s.add(k); setSelected(s); setAllMatching(false); };
 
   // --- preview -------------------------------------------------------------------------------------------
@@ -219,6 +225,7 @@ export function ItemsPage() {
                   <Button size="xs" variant="light" leftSection={<IconRoute size={14} />} onClick={() => setBulk("transition")} data-testid="bulk-state">{tx("Change status")}</Button>
                   {model.releaseType && <Button size="xs" variant="light" leftSection={<IconTarget size={14} />} onClick={() => setBulk("plan")} data-testid="bulk-plan">{tx("Plan")}</Button>}
                   <Button size="xs" variant="light" leftSection={<IconLink size={14} />} onClick={() => setBulk("link")} data-testid="bulk-link-open">{tx("Link")}</Button>
+                  {canAssign && <Button size="xs" variant="light" leftSection={<IconPlayerPlay size={14} />} onClick={() => setAssigning(true)} data-testid="bulk-assign-runs">{tx("Add to test runs")}</Button>}
                 </>
               )}
               <Menu position="bottom-end">
@@ -296,6 +303,11 @@ export function ItemsPage() {
       </Grid>
       <ItemFormModal opened={creating} onClose={() => setCreating(false)} defaultType={singleType?.key} />
       <SaveViewModal opened={saving} onClose={() => setSaving(false)} query={{ q: query.q || undefined, conditions: query.conditions, sort, columns: colIds }} />
+      {canAssign && (
+        <AssignToRunsDialog opened={assigning} onClose={() => setAssigning(false)} onDone={() => { setSelected(new Set()); setAllMatching(false); }}
+          selection={allMatching ? { query: { q: query.q || undefined, conditions: query.conditions }, types: selectionTypes, count: selectionCount }
+            : { keys: [...selected], types: selectionTypes, count: selectionCount }} />
+      )}
       <BulkModal projectKey={key} model={model} action={bulk} onClose={() => setBulk(null)}
         onDone={() => { setSelected(new Set()); setAllMatching(false); }}
         selection={allMatching ? { query: { q: query.q || undefined, conditions: query.conditions }, types: selectionTypes, count: selectionCount }

@@ -78,8 +78,8 @@ def test_demo_backbone_content(db, admin, app):
     assert {r["title"] for r in rows if r["find_number"] == "50"} == {"Cable gland M16", "Cable gland M20 (EMC)"}
     oring = next(r for r in rows if r["title"] == "O-ring 12x2 FKM")
     assert oring["total_quantity"] == 2
-    run = admin.get("/projects/DEMO/items?type=test_run")["items"][0]["key"]
-    records = admin.get(f"/projects/DEMO/test-runs/{run}/records")
+    runs = {r["title"]: r["key"] for r in admin.get("/projects/DEMO/items?type=test_run")["items"]}
+    records = admin.get(f"/projects/DEMO/test-runs/{runs['Lab verification run 1']}/records")
     temp = next(r for r in records if r["title"] == "Temperature cycle test")
     assert temp["step_results"][2]["result"] == "failed" and temp["defect"]
     housing = admin.get("/projects/DEMO/items?q=Housing&type=system_element")["items"][0]["key"]
@@ -128,9 +128,49 @@ def test_demo_shows_test_runs_from_a_specification_with_a_pinned_outdated_record
     assert admin.get(f"/projects/DEMO/items/{template[0]['key']}")["fields"]["selection_document"] == spec["key"]
     preview = admin.post(f"/projects/DEMO/test-run-templates/{template[0]['key']}/preview", {})
     assert preview["source"] == "document" and len(preview["candidates"]) == 5  # the rule selects the five cases
-    runs = sorted(admin.get("/projects/DEMO/items?type=test_run")["items"], key=lambda r: r["key"])
-    assert [r["title"] for r in runs] == ["Lab verification run 1", "Regression run 1 (pinned to test specification v1)"]
-    records = admin.get(f"/projects/DEMO/test-runs/{runs[1]['key']}/records")
+    runs = {r["title"]: r for r in admin.get("/projects/DEMO/items?type=test_run")["items"]}
+    # the lab run, the pinned campaign and the three runs of the regression story (see the next test)
+    assert set(runs) == {"Lab verification run 1", "Regression run 1 (pinned to test specification v1)",
+                         "Regression run 2 — firmware 1.4.0", "Regression run 3 — firmware 1.4.1 re-test"}
+    records = admin.get(f"/projects/DEMO/test-runs/{runs['Regression run 1 (pinned to test specification v1)']['key']}"
+                        "/records")
     assert len(records) == 5 and all(r["pinned"] and r["baseline"]["id"] == baseline["id"] for r in records)
     assert [r["test_case"] for r in records if r["outdated"]] == ["TC-4"]  # revised after the baseline
     assert sorted(r["result"] for r in records) == ["not_run", "not_run", "not_run", "passed", "passed"]
+
+
+def test_demo_shows_a_test_case_that_passes_fails_and_passes_again(db, admin):
+    """The regression story: one case, three runs in the release tree, a defect and a re-test run that was filled
+    from the earlier runs. The history, the run selection and the roll-up of the plans all have something to show."""
+    from almlight.seed.demo import seed_demo
+
+    seed_demo(db)
+    runs = {r["title"]: r["key"] for r in admin.get("/projects/DEMO/items?type=test_run")["items"]}
+    lab, reg2, reg3 = (runs["Lab verification run 1"], runs["Regression run 2 — firmware 1.4.0"],
+                       runs["Regression run 3 — firmware 1.4.1 re-test"])
+    rng = next(i for i in admin.get("/projects/DEMO/items?type=test_case")["items"]
+               if i["title"] == "Full-scale range test")["key"]
+    history = admin.get(f"/projects/DEMO/items/{rng}/test-history")
+    assert [(h["run"]["key"], h["result"]) for h in history["items"] if h["run"]["key"] in (lab, reg2, reg3)] == [
+        (reg3, "passed"), (reg2, "failed"), (lab, "passed")]  # newest first: pass, fail, pass
+    assert history["summary"]["failed"] == 1 and history["summary"]["last_failed_at"]
+    failed = next(h for h in history["items"] if h["run"]["key"] == reg2)
+    assert failed["defect"]["state"] == "resolved" and failed["run"]["run_kind"] == "regression"
+    # the re-test run was filled with the "run" source: what failed in sprint 1, at the current version
+    records = {r["test_case"]: r for r in admin.get(f"/projects/DEMO/test-runs/{reg3}/records")}
+    assert sorted(r["title"] for r in records.values()) == ["Full-scale range test", "Temperature cycle test"]
+    assert all(r["source"] == "run" and r["origin"]["key"] in (lab, reg2) and r["document"] is None
+               for r in records.values())
+    assert records[rng]["origin"]["key"] == reg2  # the run that held the deciding (failed) result
+    # the plans: sprint 1 still fails the case, the release as a whole has it passed again
+    plans = {p["title"]: p for p in admin.get("/projects/DEMO/plans")["releases"]}
+    assert all("verification" not in p for p in plans.values())  # the list has no roll-up
+    sprint = admin.get(f"/projects/DEMO/plans/{plans['Sprint 1 — core measurement']['key']}")["verification"]
+    release = admin.get(f"/projects/DEMO/plans/{plans['Release 1.0 — pilot customers']['key']}")["verification"]
+    assert sprint["status"] == "failed" and release["status"] == "failed"  # the temperature test keeps failing
+    assert {f["key"] for f in sprint["failing"]} == {rng, next(
+        i for i in admin.get("/projects/DEMO/items?type=test_case")["items"]
+        if i["title"] == "Temperature cycle test")["key"]}
+    assert [f["title"] for f in release["failing"]] == ["Temperature cycle test"]  # the range test is green again
+    assert release["cases"]["passed"] > sprint["cases"]["passed"] and release["runs"]["total"] == 4
+    assert release["hidden"] == {"cases": 0, "runs": 0}

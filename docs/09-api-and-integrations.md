@@ -366,7 +366,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 | Item queries | `GET /projects/{k}/items?ql=…` or `?cond=<JSON>`; `sort=field.<key>` / `-field.<key>`; `POST /projects/{k}/query/parse` (`{text}` → `{q, conditions}`), `POST /projects/{k}/query/format` |
 | Bulk edit | `POST /projects/{k}/items/bulk` — `keys` or `query` (`q`, `types`, `conditions`, `ql`); `action` = `update` (`fields`, `owner_id`+`set_owner`, `applicability`+`set_applicability`), `transition` (`transition`, `comment`, `password`), `plan`/`unplan` (`release`, `from_release`), `link` (`link_type`, `link_dir`, `target`), `watch`, `unwatch`, `delete`; `dry_run` (default `true`); max 1,000 items |
 | Boards | `GET`/`POST /projects/{k}/boards`, `GET`/`PUT`/`DELETE /projects/{k}/boards/{id}` — config: `types`, `q`, `conditions`, `columns_by` / `swimlanes_by` (`state`, `owner`, `release`, `type`, `field.<key>`), `hidden_columns`, `column_order`, `wip`, `card_fields` |
-| Plans | `GET /projects/{k}/plans` (hierarchy `parent`/`children`, `estimate`, `capacity`, `load`), `GET /projects/{k}/plans/{key}` (`items` with `plan` and `estimate`, `child_plans`, `burnup` with `remaining` and estimate series) |
+| Plans | `GET /projects/{k}/plans` (hierarchy `parent`/`children`, `estimate`, `capacity`, `load`), `GET /projects/{k}/plans/{key}` (`items` with `plan` and `estimate`, `child_plans`, `burnup` with `remaining` and estimate series, and `verification`, see [9.16](#916-test-runs-selection-pinning-metrics-exports-and-templates)) |
 | Timeline | `GET /projects/{k}/timeline?baseline=<id>` — rows (plans, tasks, milestones) with dates, progress, `parent`, `depends_on`, `dependencies` (`key`, `type` fs/ss/ff/sf, `lag`, `link_id`), `slack` (working days), `critical`, `estimate`, `baseline` dates; `conflicts` (`item`, `depends_on`, `type`, `message`) |
 | Auto-schedule | `POST /projects/{k}/timeline/schedule` — `mode` = `push` (resolve conflicts) or `asap`, `plan` (optional), `dry_run` (default `true`) → `moves` (old/new dates, `shift` in working days, `status`), `remaining_conflicts` |
 | Dependencies | Links of type `depends_on` (successor → predecessor) with attributes `dependency_type` (`fs`, `ss`, `ff`, `sf`) and `lag` (working days, negative = lead): `POST /projects/{k}/links` with `attributes`, `PATCH /projects/{k}/links/{id}` |
@@ -437,13 +437,15 @@ answer 423.
 |---|---|
 | `GET /test-runs?state=&q=&variant=&template=&limit=&offset=` | Runs with progress: `{items: [{key, title, state, state_label, run_kind, build, environment, variant, template, total, executed, passed, failed, blocked, skipped, pct, updated_at}], total, limit, offset}` |
 | `GET /test-runs/{run}/summary` | Progress, results, pass rate, defects, outdated, time, testers, sources and requirement coverage of one run |
-| `GET /test-runs/{run}/records` | The records, each with `pinned`, `follows_current`, `outdated`, `tested_version_label`, `source`, `baseline`, `document`, `deleted`, `position` |
+| `GET /test-runs/{run}/records` | The records, each with `pinned`, `follows_current`, `outdated`, `tested_version_label`, `source`, `baseline`, `document`, `origin`, `deleted`, `position` |
 | `POST /test-runs/{run}/records` | `{test_cases: [keys]}` — unchanged; equals a `keys` selection |
-| `POST /test-runs/{run}/selection?dry_run=true` | Preview (default) or, with `dry_run=false`, add test cases from `keys`, a `document` (live or on a `baseline`) or a `query` |
+| `POST /test-runs/{run}/selection?dry_run=true` | Preview (default) or, with `dry_run=false`, add test cases from `keys`, a `document` (live or on a `baseline`), a `query` or earlier runs (`run`) |
+| `POST /test-runs/assign?dry_run=true` | The same selection into several runs at once: `{runs: [1 … 20 keys], selection}` (contributor); see below |
+| `GET /items/{key}/test-history` | Every record of a test case across the runs of the project (viewer); see below |
 | `POST /test-runs/{run}/records/remove` | `{record_ids}` → `{removed, refused: [{id, reason}], records}`; records with a result, step results or a defect are refused (`has_result`) |
 | `POST /test-runs/from-template` | Create a run from a run template; nothing is created if its rule cannot be applied |
 | `POST /test-run-templates/{tpl}/preview` | What the template's rule selects now |
-| `GET /test-runs/{run}/export.xlsx` · `.csv` · `.json` | Results as Excel (sheets Summary, Records, Steps, Requirements, Defects; `?steps=false` drops Steps), CSV (the Records sheet, UTF-8 with BOM) or JSON (`"format": "ariadne-test-run/1"`). The workbook is also the form of the offline execution: shaded input columns (Records `result`, `comment`, `duration_s`, `defect`; Steps `result`, `actual`, `comment`), list and number validation, and a hidden last sheet `_ariadne`; the JSON carries `records[].origin` |
+| `GET /test-runs/{run}/export.xlsx` · `.csv` · `.json` | Results as Excel (sheets Summary, Records, Steps, Requirements, Defects; `?steps=false` drops Steps), CSV (the Records sheet, UTF-8 with BOM) or JSON (`"format": "ariadne-test-run/1"`). The workbook is also the form of the offline execution: shaded input columns (Records `result`, `comment`, `duration_s`, `defect`; Steps `result`, `actual`, `comment`), list and number validation, and a hidden last sheet `_ariadne`; the JSON carries `records[].origin` (the hashes of what the record held at export time, not the run it came from) and `records[].source_run` (the key of the run a `run`-source record was taken from; appended after `verifies` in the Records sheet and the CSV) |
 | `GET /test-runs/{run}/export.pdf?steps=failed\|all\|none` | The test report as PDF (viewer; `steps` default `failed`; language of the user) |
 | `POST /test-runs/{run}/import-results` | The filled-in export goes back into this run (contributor; multipart `file`, `dry_run` default true, `overwrite`, `skip_invalid`) |
 | `GET /test-cases/export.xlsx` · `.csv` · `.json` | Test cases with their steps, one row per step (viewer) |
@@ -463,14 +465,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   -d '{"template": "TRT-1", "build": "1.5.0", "parameters": [{"key": "OS", "value": "Windows"}], "start": true}'
 ```
 
-**Selection body** (`extra` fields are refused): `source` (`keys` | `document` | `query`), `keys`, `document` (key),
+**Selection body** (`extra` fields are refused): `source` (`keys` | `document` | `query` | `run`), `keys`, `document` (key),
 `baseline` (id; omitted = the live document), `query` (`{q, ql, cond, state, type}` as the item list), `variant` and
 `apply_variant` (default: the run's own variant filters a document by applicability), `include_obsolete`,
 `only_released` (live only), `pin` (freeze the current versions of any source), `include` (the ticked subset of a
 preview). Candidates carry a `status`: `new`, `already_in_run`, `pinned_existing` (the record only followed the head and
 is now pinned to the version of this baseline / pin selection), `version_conflict` (the run has the case on another
 fixed version — pinned, or carrying evidence: a result, saved step results, a comment, a duration or a defect; the record is left alone), `obsolete_skipped`,
-`unreleased_skipped`, `deleted_skipped`. A key may also be an item id; a case named twice is one candidate. A selection from
+`unreleased_skipped`, `deleted_skipped`. A candidate of a `run` selection also carries `origin` (`run`, `result`, `version_no`, `executed_at` of the record that decided it). A key may also be an item id; a case named twice is one candidate. A selection from
 a baseline pins every record to the version in the baseline; a case deleted since is skipped. At most 5000 test cases
 per run.
 
@@ -497,6 +499,131 @@ remove exactly one and give the text back unchanged); the JSON keeps the text un
 exports, the test-case exchange and the generic item export (`export.csv`, `export.xlsx`); the report, BOM and
 connector Excel exports do not do it yet (a known follow-up). A run with more than 50 000 step rows is refused with 422
 unless exported with `steps=false`.
+
+### Regression across runs and releases
+
+Decision record: [ADR-0042](adr/0042-regression-across-runs-and-releases.md); the behaviour in prose is in [12.4](12-engineering-backbone.md#regression-across-runs-and-releases)
+and [12.6](12-engineering-backbone.md#126-release-planning).
+
+**Selection source `run`.** `run` is allowed only with `source: "run"` (any other source with a `run` object is 422).
+
+```bash
+# what failed or was blocked in the runs planned into REL-1 and its sub-releases, as a new regression run's content
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$ALM/projects/DEMO/test-runs/TR-9/selection?dry_run=true" \
+  -d '{"source": "run", "run": {"release": "REL-1", "subreleases": true, "results": ["failed", "blocked"]}}'
+```
+
+| Field of `run` | Meaning |
+|---|---|
+| `runs` | Keys or ids of earlier runs of this project, at most 50 (422 above). Exactly one of `runs` and `release` |
+| `release` | A release (the model's `release_type`) of this project: its runs are every run planned into it (`planned in`) |
+| `subreleases` | With `release`: the plans below it too (default `true`) |
+| `results` | `passed`, `failed`, `blocked`, `skipped`, `not_run` (anything else is 422). Empty (default) keeps every case |
+
+- Each case is judged once, with the counting rule of ADR-0037: the newest executed record on the case's current
+  version, else the newest executed record, else a not-run record. It is kept when that record's **recorded result** is
+  in `results`. A case that failed in one run and passed in a later run of the same scope, on the same version, is not selected for `failed`. A pass on an older version reads as `retest` in the status rules; a failure stays `failed` whatever its version.
+- `results` filters the recorded result, whereas verification status and the plan roll-up report a derived status. A
+  case that passed on an older version and has since changed is selected by `["passed"]` and read as `retest`
+  elsewhere. A case whose status is not run, `skipped` included, also answers to `not_run`; `["skipped"]` still matches
+  it by its own name.
+- Cases enter the run **at their current version and unpinned** (`pin` freezes the head). The version and the pin of the
+  earlier record are not inherited. Records get `source: "run"` and `source_item_id` of the run that holds the deciding
+  record; `GET …/records` shows it as `origin: {key, title}`, and `document` is `null` for them (it is set only for the
+  sources `document` and `baseline`).
+- The response names `from_runs`, `release`, `results` and `subreleases`. An unknown run, a run of another project or an
+  item that is not a run is 404; a release of another project 404; an item that is not a release 422; naming both `runs`
+  and `release`, or neither, 422; the run being filled as its own source 422, and when it is planned into the release it
+  samples from it is left out.
+- A release with more than 100 runs is refused (422), not read in part. The candidates are cut at 5000, as for a query,
+  and `truncated` says so. Obsolete cases are `obsolete_skipped` unless `include_obsolete`.
+- `variant`, `apply_variant`, `baseline`, `document`, `keys` and `query` have no effect on this source.
+- Run templates cannot carry this source; their rule remains a specification or a query.
+
+**Several runs at once: `POST /test-runs/assign?dry_run=true`.** `dry_run` defaults to `true`. Body:
+`{"runs": ["TR-5", "TR-6"], "selection": {…any selection body…}}`; 1 to 20 runs, duplicates counted once. Role:
+contributor.
+
+- A problem with the request fails the whole call (404 or 422) and writes nothing: an unknown run, a run of another
+  project or a non-run item, an unknown test case, a bad document or query, a misused `run` source.
+- A problem with one run is reported for that run: its `status` is `refused` and `error` is `{code, message}`
+  (`locked` for a completed or aborted run, `validation_failed` for more than 5000 cases or for itself as source,
+  `conflict` for a concurrent add; the message is in the language of the request). Each run is added all-or-nothing in
+  its own savepoint, so a refused run leaves no record, audit entry or event, and the others are filled. The call is
+  `200` also when every run is refused; `ok` is `false` as soon as one is.
+- Runs are processed in ascending id order, so two concurrent calls take their locks in the same order; the report is
+  in the order of the request.
+
+```json
+{"dry_run": false, "source": "keys", "ok": false,
+ "summary": {"runs": 3, "changed": 2, "nothing_to_add": 0, "refused": 1, "added": 11},
+ "runs": [{"key": "TR-5", "title": "…", "state": "in_progress", "state_label": "In progress", "status": "added",
+           "added": 6, "counts": {"new": 6, "already_in_run": 1, "…": 0}, "error": null},
+          {"key": "TR-6", "title": "…", "state": "completed", "state_label": "Completed", "status": "refused",
+           "added": 0, "counts": null, "error": {"code": "locked", "message": "…"}}]}
+```
+
+`status` is `added`, `nothing_to_add` or `refused`. The candidates per run are not returned (up to 20 runs of 5000
+rows): use `POST /test-runs/{run}/selection?dry_run=true` for one run. An apply writes the usual `testrun.cases_added` entry
+per changed run and one `testrun.cases_assigned` entry for the project when at least one run changed; a dry run
+writes nothing.
+
+**Result history: `GET /items/{key}/test-history`.** Viewer role. The item must be a test case of this project (another
+project's item is 404, any other item 422).
+
+| Parameter | Meaning |
+|---|---|
+| `result` | Repeatable: `passed`, `failed`, `blocked`, `skipped`, `not_run` (anything else 422) |
+| `release` | Only records of runs planned into this release of the project (404 / 422 as for the selection) |
+| `subreleases` | With `release`: its sub-plans too (default `true`) |
+| `limit`, `offset` | `1 … 500` (default 100), `≥ 0` |
+
+The answer is `{test_case: {key, title, version, version_no}, total, limit, offset, summary, items}`. `items` are
+newest first (`executed_at` descending, unexecuted records last, then the run's creation); a record in a deleted run is
+not listed. Each item has `record_id`, `run` (`key`, `title`, `state`, `state_label`, `run_kind`, `build`,
+`environment`, `variant`), `planned_in` (the plans the run is planned into: `{key, title, state, state_label}`, with
+`project` for another project's plan), `result`, `tested_version_no`, `tested_version_label`, `current_version_no`,
+`outdated`, `pinned`, `source`, `executed_by`, `executed_at`, `duration_ms`, `comment` and `defect`
+(`{key, title, state, state_label}` or `null`). `total` follows the `result` filter; `summary` (`records`, one count per
+result, `last_passed_at`, `last_failed_at`) follows only `release`, so the counts stay put while a result is chosen.
+`last_failed_at` is the newest `failed` record; a blocked one does not count.
+
+**Verification roll-up of a plan: `GET /plans/{release}` → `verification`.** Present on the plan and on every entry of
+`child_plans` when the model has the test run type and a `planned in` link that admits runs or test cases; **absent**
+otherwise. `GET /plans` and `GET /timeline` never carry it.
+
+```json
+"verification": {
+  "status": "failed",
+  "cases": {"total": 12, "passed": 8, "failed": 2, "retest": 1, "not_run": 1, "executed": 11, "pct_passed": 67},
+  "runs": {"total": 4, "by_kind": {"regression": 2, "manual": 2}},
+  "hidden": {"cases": 1, "runs": 0},
+  "run_rows": [{"key": "TR-9", "title": "…", "run_kind": "regression", "state": "completed", "state_label": "Completed",
+                "total": 40, "executed": 40, "passed": 37, "failed": 3, "not_run": 0}],
+  "failing": [{"key": "TC-12", "title": "…", "result": "failed", "run": "TR-9", "executed_at": "…"}],
+  "failing_total": 3
+}
+```
+
+- `status` is the worst of the case statuses in the order `failed` > `retest` > `not_run` > `passed`, or `none` when
+  nothing is planned and nothing is hidden. `blocked` counts as `failed`, `skipped` as `not_run`. `executed` is `total`
+  minus `not_run`; `retest` counts as executed. `runs.by_kind` groups by the run's `run_kind` field (`unspecified` when
+  empty).
+- The cases are those planned into the plan and its sub-plans, plus those that have a record in a run planned there; a
+  case counts once, deleted cases not at all. A case's result comes only from the runs planned into the scope. Work in a
+  run that is not planned there, or a pass elsewhere, does not count.
+- `run_rows` (at most 100) and `failing` (at most 50, the newest failure first, `failing_total` is the full number) are
+  on the detail call only, not on `child_plans`. Rows of another project readable by the caller carry `project`. In a run
+  row `failed` includes blocked and `not_run` includes skipped; `executed` counts every record with a result other than
+  `not_run`, skipped included.
+- **Hidden items count as not run** and are still part of `cases.total`. A test case of a project the caller cannot read
+  is counted in `cases.not_run` and in `hidden.cases`; a run of such a project adds no cases and is counted in
+  `hidden.runs`; neither is named, and no project key is given. `status` is never `passed` while `hidden.cases +
+  hidden.runs` is above zero. The progress figures of the same response (`total`, `done`, `items`) still **drop** items the
+  caller cannot read, as in [9.17](#917-cross-project-links-and-access) (ADR-0041): the two figures answer different
+  questions, so `verification.cases.total` can exceed the number of test cases in `items`, and two readers can get different totals for
+  one plan.
 
 ### Offline execution: `import-results`
 
@@ -686,7 +813,8 @@ The check is one per-request set of readable projects (`readable_project_ids`), 
 | `GET /items/{key}/bom`, `bom.csv`, `bom.xlsx` | the line is `{level, project, redacted, quantity, unit, find_number, total_quantity}` without key, title, state or part data; it is not in `leaf_totals` |
 | `GET /baselines/{id}/compare` | the end of a changed link is `{project, redacted}` instead of a key |
 | `GET /items/{key}/history`, `GET /audit`, `GET /items/{key}/document-history`, assistant tool `history` | an entry that names an item of that project is `{id, ts, action, summary: "Change involving project X, which you cannot read", details: {}, actor: null, entity_type: null, entity_id: null, hash: null, redacted: true, project}` |
-| `GET /plans`, `/plans/{release}`, `/timeline` | work of that project planned into a release is not counted or listed; the `parent` plan in that project is `null` |
+| `GET /plans`, `/plans/{release}`, `/timeline` | work of that project planned into a release is not counted or listed in the progress figures; the `parent` plan in that project is `null`. The `verification` block of `/plans/{release}` is the exception: a test case of that project is counted as *not run* and in `hidden.cases`, a run in `hidden.runs`, and neither is named |
+| `GET /items/{key}/test-history` | a plan of that project that a run is planned into is `{project, redacted}`; the row, `total` and `summary` are the same for every reader (the runs of a test case are always its own project's) |
 | Document view / compare, `export.docx`, `export.pdf`, collections ZIP | the link lines of a node (`label: key title`) leave the link out |
 | `export.csv` / `.xlsx`, `test-cases/export.csv` / `.xlsx` / `.json` | the key is left out of the link column; a target you *can* read in another project is written `PROJ:KEY`, and the generic import and the test-case import resolve `PROJ:KEY` by the rule of `POST /links` (a project you cannot read: "not found"; a bare key never means another project's item) |
 | `GET /projects/{k}/connectors/medini/hara.xlsx`, `fmea.xlsx` | a goal or action of that project is the marker `PROJ:(hidden)` (goal ID cell / inside the action cell) without key, title, safe state or FTTI. The import skips the marker: no goal is created, no link or text changes, and the result warns "N item(s) marked (hidden) were skipped", so exporting, editing and re-importing leaves the hidden goals and their links as they are |

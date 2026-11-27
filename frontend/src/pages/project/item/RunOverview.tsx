@@ -65,7 +65,7 @@ export function RunOverview({ item }: { item: ItemDetail }) {
           <Text size="xs" c="dimmed">{tx("Sources")}:</Text>
           {s.sources.map((src, i) => (
             <Badge key={i} variant="light" color={src.pinned ? "violet" : "gray"} leftSection={src.pinned ? <IconPin size={10} /> : undefined} style={{ textTransform: "none" }}>
-              {src.document ? src.document.key : sourceLabel(src.source)}
+              {src.origin ? tx("From run {key}", { key: src.origin.key }) : src.document ? src.document.key : sourceLabel(src.source)}
               {src.baseline ? ` @ ${src.baseline.name}` : ""} ({src.count})
             </Badge>
           ))}
@@ -181,6 +181,7 @@ function sourceLabel(source: string): string {
     case "query": return tx("By query");
     case "document": return tx("From specification");
     case "baseline": return tx("Baseline");
+    case "run": return tx("From earlier runs");
     default: return tx("Picked by hand");
   }
 }

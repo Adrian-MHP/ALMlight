@@ -3,6 +3,8 @@ import { Badge, Button, Card, Grid, Group, Modal, Select, SegmentedControl, Stac
 import { IconPlus } from "@tabler/icons-react";
 import { api } from "@/api/client";
 import { useBaseline, useBaselineCompare, useBaselines, useProjectMutation } from "@/api/hooks";
+import { isRedacted } from "@/api/types";
+import type { RedactedRef } from "@/api/types";
 import { ItemLink, StateKeyBadge } from "@/components/badges";
 import { ItemPicker } from "@/components/ItemPicker";
 import { PageHeader } from "@/components/PageHeader";
@@ -93,7 +95,7 @@ export function BaselinesPage() {
                       {compare.data.items.added.map((c) => <Group key={c.key} gap="xs"><Badge color="green" size="xs">{tx("added")}</Badge><ItemLink item={c} withTitle /></Group>)}
                       {compare.data.items.removed.map((c) => <Group key={c.key} gap="xs"><Badge color="red" size="xs">{tx("removed")}</Badge><Text size="sm" className="item-key">{c.key}</Text><Text size="sm">{c.title}</Text></Group>)}
                       {[...compare.data.links.added.map((l) => ({ ...l, kind: "+" })), ...compare.data.links.removed.map((l) => ({ ...l, kind: "−" }))].map((l, i) => (
-                        <Text key={i} size="xs" className="mono">{l.kind} {l.source} {l.type} {l.target}</Text>
+                        <Text key={i} size="xs" className="mono">{l.kind} {linkEnd(l.source)} {l.type} {linkEnd(l.target)}</Text>
                       ))}
                     </Stack>
                   )}
@@ -136,4 +138,9 @@ function CreateBaseline({ opened, onClose, onCreated }: { opened: boolean; onClo
       </Stack>
     </Modal>
   );
+}
+
+/** One end of a link in the comparison: its key, or the project only when the item lies in a project the user cannot read. */
+function linkEnd(end: string | RedactedRef): string {
+  return isRedacted(end) ? tx("An item in project {project}", { project: end.project }) : end;
 }

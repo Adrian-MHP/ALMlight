@@ -66,7 +66,7 @@ class ExportFilter:
 def export_csv(project_key: str, f: ExportFilter = Depends(), user: User = Depends(current_user),
                db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
-    content = tabular.export_csv(db, project, f.types, f.query(project, user))
+    content = tabular.export_csv(db, project, f.types, f.query(project, user), viewer=user)
     return _download(content, f"{project.key}-{date.today()}.csv", "text/csv")
 
 
@@ -74,7 +74,7 @@ def export_csv(project_key: str, f: ExportFilter = Depends(), user: User = Depen
 def export_xlsx(project_key: str, f: ExportFilter = Depends(), user: User = Depends(current_user),
                 db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
-    content = tabular.export_xlsx(db, project, f.types, f.query(project, user))
+    content = tabular.export_xlsx(db, project, f.types, f.query(project, user), viewer=user)
     return _download(content, f"{project.key}-{date.today()}.xlsx",
                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -122,7 +122,7 @@ def import_archive(file: UploadFile = File(...), key: str = Form(...), name: str
 def project_reqif(project_key: str, format: str = Query(default="auto", pattern="^(auto|reqif|reqifz)$"),
                   user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
-    content, ext, media = reqif.export_package(db, project, None, format)
+    content, ext, media = reqif.export_package(db, project, None, format, viewer=user)
     return _download(content, f"{project.key}-requirements.{ext}", media)
 
 
@@ -132,7 +132,7 @@ def item_reqif(project_key: str, item_key: str, format: str = Query(default="aut
                user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
     root = items_svc.get_item(db, project, item_key)
-    content, ext, media = reqif.export_package(db, project, root, format)
+    content, ext, media = reqif.export_package(db, project, root, format, viewer=user)
     return _download(content, f"{root.key}.{ext}", media)
 
 
@@ -161,13 +161,13 @@ def import_reqif(project_key: str, file: UploadFile = File(...),
 
 
 def _snapshot(db: Session, project, item_key: str, baseline: uuid.UUID | None, at: str | None = None,
-              variant: str | None = None, numbering: bool = True, locale: str | None = None):
+              variant: str | None = None, numbering: bool = True, locale: str | None = None, *, viewer):
     from almlight.modules.documents.service import parse_at
     from almlight.modules.io.document_snapshot import build_snapshot
 
     root = items_svc.get_item(db, project, item_key)
     return build_snapshot(db, project, root, at=parse_at(at), baseline_id=baseline, variant_key=variant,
-                          numbering=numbering, locale=locale)
+                          numbering=numbering, locale=locale, viewer=viewer)
 
 
 @router.get("/projects/{project_key}/items/{item_key}/export.docx", summary="Word export of a document")
@@ -185,7 +185,7 @@ def export_docx(project_key: str, item_key: str, baseline: uuid.UUID | None = No
         from almlight.modules.doctemplates.router import template_bytes
 
         layout = template_bytes(db, project.id, template)
-    snap = _snapshot(db, project, item_key, baseline, at, variant, numbering, locale)
+    snap = _snapshot(db, project, item_key, baseline, at, variant, numbering, locale, viewer=user)
     suffix = f"-review-{roundtrip}" if roundtrip else ""
     return _download(render_docx(snap, include_fields=fields, include_links=links, roundtrip=roundtrip,
                                  template=layout, author=user.display_name),
@@ -199,6 +199,6 @@ def export_pdf(project_key: str, item_key: str, baseline: uuid.UUID | None = Non
                user: User = Depends(current_user), db: Session = Depends(get_db),
                locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
-    snap = _snapshot(db, project, item_key, baseline, at, variant, numbering, locale)
+    snap = _snapshot(db, project, item_key, baseline, at, variant, numbering, locale, viewer=user)
     return _download(render_pdf(snap, include_fields=fields, include_links=links),
                      f"{snap.root.key}-{snap.root.version}.pdf", "application/pdf")

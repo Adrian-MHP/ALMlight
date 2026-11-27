@@ -22,6 +22,13 @@ class UserRef(BaseModel):
     display_name: str
 
 
+class RedactedRef(BaseModel):
+    """The other end of a cross-project link in a project the caller cannot read: only the project is named."""
+
+    project: str
+    redacted: bool = True
+
+
 class Page(BaseModel, Generic[T]):
     items: list[T]
     total: int

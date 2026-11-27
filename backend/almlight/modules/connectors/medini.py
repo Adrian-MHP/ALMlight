@@ -32,9 +32,13 @@ from almlight.modules.io import xlsx_safe
 from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, may_read, project_keys
 from almlight.modules.projects.models import Project
 
 SYSTEM = "medini"
+HIDDEN = "(hidden)"  # the cell of an item the exporting person could not read: PROJECT:(hidden)
+# anchored and bounded: a cell of a hundred thousand letters must cost a scan, not a quadratic search
+HIDDEN_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_]{1,32}(?:-[A-Za-z0-9_]{1,32}){0,3}:" + re.escape(HIDDEN))
 KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{0,7}-\d+)(?![0-9])")
 
 HARA = {  # canonical column -> accepted headers (English / German, as written by medini analyze and in practice)
@@ -133,6 +137,25 @@ def _gap_warning(model: ExtModel, notes: dict[str, Any]) -> None:
                               f"run of empty rows (it declares {gap['sheet_rows']} rows)")
 
 
+def count_hidden(text: str) -> int:
+    """How many markers the cell holds. The literal is looked for first: a cell without it costs one scan."""
+    return len(HIDDEN_RE.findall(text)) if HIDDEN in text else 0
+
+
+def _without_hidden(text: str) -> str:
+    """The cell without its (hidden) markers and the separators around them; text that has none is returned as it is."""
+    if HIDDEN not in text or not HIDDEN_RE.search(text):
+        return text
+    parts = HIDDEN_RE.sub("", text).split(";")
+    return "; ".join(p.strip() for p in parts if p.strip())
+
+
+def _skipped_warning(model: ExtModel, skipped: int) -> None:
+    if skipped:
+        model.warnings.append(f"{skipped} item(s) marked {HIDDEN} were skipped: they belong to a project that the "
+                              "person who exported the file could not read")
+
+
 def parse_hara(filename: str, content: bytes) -> ExtModel:
     notes: dict[str, Any] = {}
     rows, unknown = read_table(filename, content, HARA, notes)
@@ -141,6 +164,7 @@ def parse_hara(filename: str, content: bytes) -> ExtModel:
     if unknown:
         model.warnings.append("Columns not taken over: " + ", ".join(unknown[:12]))
     goals: dict[str, ExtObject] = {}
+    skipped = 0
     for n, r in enumerate(rows, start=1):
         hid = r.get("id") or f"HE-{n:03d}"
         s, e, c = _level(r.get("s"), "S", 3), _level(r.get("e"), "E", 4), _level(r.get("c"), "C", 3)
@@ -154,6 +178,9 @@ def parse_hara(filename: str, content: bytes) -> ExtModel:
         model.objects.append(ExtObject(ext_id=f"hara:{hid}", kind="Hazardous event", name=f"{hid} {title}"[:300],
                                        fields={k: v for k, v in fields.items() if v not in (None, "")}))
         goal_text = r.get("safety_goal")
+        if HIDDEN in (r.get("safety_goal_id") or "") and HIDDEN_RE.fullmatch(r.get("safety_goal_id") or ""):
+            skipped += 1  # a goal the exporting person could not read: no goal, no link, nothing to change
+            continue
         if goal_text or r.get("safety_goal_id"):
             gid = r.get("safety_goal_id") or "SG-" + norm(goal_text)[:40]
             goal = goals.get(gid)
@@ -171,6 +198,7 @@ def parse_hara(filename: str, content: bytes) -> ExtModel:
                 goal.fields["asil"] = asil  # a safety goal inherits the highest ASIL of its hazardous events
             goal.fields = {k: v for k, v in goal.fields.items() if v not in (None, "")}
             model.relations.append(ExtRelation(kind="mitigated by", source=f"hara:{hid}", target=f"sg:{gid}"))
+    _skipped_warning(model, skipped)
     return model
 
 
@@ -186,11 +214,14 @@ def parse_fmea(filename: str, content: bytes) -> ExtModel:
     _gap_warning(model, notes)
     if unknown:
         model.warnings.append("Columns not taken over: " + ", ".join(unknown[:12]))
+    skipped = 0
     for n, r in enumerate(rows, start=1):
         fid = r.get("id") or f"FM-{n:03d}"
         mode = r.get("failure_mode") or fid
         name = f"{r['element']}: {mode}" if r.get("element") else mode
         measures = r.get("measures") or ""
+        skipped += count_hidden(measures)  # actions of other projects: not text of this risk, not links
+        measures = _without_hidden(measures)
         mitigation = "\n".join(x for x in (r.get("prevention"), r.get("detection_control"), measures) if x)
         fields = {"failure_mode": mode, "effect": r.get("effect"), "cause": r.get("cause"),
                   "severity": _num(r.get("severity")), "occurrence": _num(r.get("occurrence")),
@@ -199,6 +230,7 @@ def parse_fmea(filename: str, content: bytes) -> ExtModel:
                                        fields={k: v for k, v in fields.items() if v not in (None, "")}))
         for key in dict.fromkeys(KEY_RE.findall(measures)):
             model.relations.append(ExtRelation(kind="mitigated by", source=f"fmea:{fid}", target=f"key:{key}"))
+    _skipped_warning(model, skipped)
     return model
 
 
@@ -252,6 +284,12 @@ def _mitigations(db: Session, project: Project, item_ids: list) -> dict[Any, lis
     return out
 
 
+def _hidden_cell(db: Session, item: Item) -> str:
+    """What a table cell holds for an item of a project the exporting person cannot read: a marker that the import
+    skips, so that the round trip leaves that goal or action, and its link, as it is."""
+    return f"{project_keys(db, [item.project_id])[item.project_id]}:{HIDDEN}"
+
+
 def _source_ids(db: Session, project: Project, item_ids: list) -> dict[Any, str]:
     if not item_ids:
         return {}
@@ -260,30 +298,33 @@ def _source_ids(db: Session, project: Project, item_ids: list) -> dict[Any, str]
         ExternalRef.item_id.in_(item_ids))).all())
 
 
-def export_hara(db: Session, project: Project) -> bytes:
+def export_hara(db: Session, project: Project, *, viewer: Viewer) -> bytes:
     """One row per hazardous event and safety goal; IDs from medini are kept so the table goes back unchanged."""
     hazards = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == "hazard",
                                             Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
     goals = _mitigations(db, project, [h.id for h in hazards])
+    unseen = {g.id for gs in goals.values() for g in gs if not may_read(db, viewer, g.project_id, project)}
     ids = _source_ids(db, project, [h.id for h in hazards] + [g.id for gs in goals.values() for g in gs])
     rows = []
     for h in hazards:
         f = h.fields
         hid = ids.get(h.id, "").removeprefix("hara:") or f.get("external_id") or h.key
         for g in goals.get(h.id) or [None]:  # type: ignore[list-item]
-            gid = (ids.get(g.id, "").removeprefix("sg:") or g.key) if g else None
-            gtext = g.title.removeprefix(f"{gid} ") if g else None
+            hidden = g is not None and g.id in unseen  # a goal of a project the reader cannot read: named by it
+            gid = (_hidden_cell(db, g) if hidden else ids.get(g.id, "").removeprefix("sg:") or g.key) if g else None
+            gtext = (None if hidden else g.title.removeprefix(f"{gid} ")) if g else None
             rows.append([hid, f.get("malfunction"), f.get("operational_situation"),
                          f.get("hazardous_event") or h.title,
                          f"S{f['s']}" if f.get("s") is not None else None,
                          f"E{f['e']}" if f.get("e") is not None else None,
                          f"C{f['c']}" if f.get("c") is not None else None, (f.get("asil") or "").upper() or None,
-                         gid, gtext, g.fields.get("safe_state") if g else None, g.fields.get("ftti") if g else None,
+                         gid, gtext, g.fields.get("safe_state") if g and not hidden else None,
+                         g.fields.get("ftti") if g and not hidden else None,
                          h.key])
     return _xlsx(HARA_HEADERS, rows, "HARA")
 
 
-def export_fmea(db: Session, project: Project) -> bytes:
+def export_fmea(db: Session, project: Project, *, viewer: Viewer) -> bytes:
     risks = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == "risk",
                                           Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
     mitig = _mitigations(db, project, [r.id for r in risks])
@@ -292,7 +333,8 @@ def export_fmea(db: Session, project: Project) -> bytes:
     for r in risks:
         f = r.fields
         element, _, mode = r.title.partition(": ") if ": " in r.title else ("", "", r.title)
-        actions = "; ".join(f"{m.key} {m.title}" for m in mitig.get(r.id, []))
+        actions = "; ".join(_hidden_cell(db, m) if not may_read(db, viewer, m.project_id, project)
+                            else f"{m.key} {m.title}" for m in mitig.get(r.id, []))
         rows.append([ids.get(r.id, "").removeprefix("fmea:") or r.key, element or None, f.get("failure_mode") or mode,
                      f.get("effect"), f.get("severity"),
                      f.get("cause"), f.get("occurrence"), f.get("detection"), f.get("rpn"),

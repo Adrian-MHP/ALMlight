@@ -35,6 +35,7 @@ from almlight.modules.items import query as item_query
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.fields import MAX_STEPS
 from almlight.modules.items.models import Item
+from almlight.modules.projects.access import Viewer
 from almlight.modules.projects.metamodel import FieldDef
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import selection
@@ -165,12 +166,13 @@ def _check_size(items: list[Item], lay: Layout) -> None:
         raise xlsx_safe.refuse("too_large", f"More than {MAX_STEP_ROWS} step rows - narrow the selection")
 
 
-def _table(db: Session, project: Project, items: list[Item], lay: Layout, *, excel: bool
+def _table(db: Session, project: Project, items: list[Item], lay: Layout, *, excel: bool, viewer: Viewer
            ) -> tuple[list[list[Any]], list[int]]:
     """All rows of the layout (one per step) and the indexes of the first row of each case. ``excel``: cells are cut at
     the Excel cell limit (a CSV is never cut)."""
     escape = xlsx_safe.escape_cell if excel else xlsx_safe.escape_formula
-    cells = tabular.item_rows(db, project, items, {k: f.type for k, f in lay.fields.items()}, lay.links)
+    cells = tabular.item_rows(db, project, items, {k: f.type for k, f in lay.fields.items()}, lay.links,
+                              viewer=viewer)
     width = len(tabular.BASE_COLUMNS) + len(lay.fields) + len(lay.links)
     rows: list[list[Any]] = []
     firsts: list[int] = []
@@ -187,10 +189,10 @@ def _table(db: Session, project: Project, items: list[Item], lay: Layout, *, exc
     return rows, firsts
 
 
-def export_csv(db: Session, project: Project, items: list[Item]) -> bytes:
+def export_csv(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
     lay = layout(project)
     _check_size(items, lay)
-    rows, _ = _table(db, project, items, lay, excel=False)
+    rows, _ = _table(db, project, items, lay, excel=False, viewer=viewer)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(lay.header)
@@ -198,10 +200,10 @@ def export_csv(db: Session, project: Project, items: list[Item]) -> bytes:
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
-def export_xlsx(db: Session, project: Project, items: list[Item]) -> bytes:
+def export_xlsx(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
     lay = layout(project)
     _check_size(items, lay)
-    rows, firsts = _table(db, project, items, lay, excel=True)
+    rows, firsts = _table(db, project, items, lay, excel=True, viewer=viewer)
     wb = Workbook()
     ws = wb.active
     ws.title = "Test cases"
@@ -234,10 +236,10 @@ def _enum_lists(ws: Any, lay: Layout, rows: int) -> None:
         dv.add(f"{letter}2:{letter}{rows + 1}")
 
 
-def export_json(db: Session, project: Project, items: list[Item]) -> bytes:
+def export_json(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
     lay = layout(project)
     _check_size(items, lay)
-    cells = tabular.item_rows(db, project, items, {k: f.type for k, f in lay.fields.items()}, lay.links)
+    cells = tabular.item_rows(db, project, items, {k: f.type for k, f in lay.fields.items()}, lay.links, viewer=viewer)
     base = len(tabular.BASE_COLUMNS)
     cases = []
     for item, row in zip(items, cells, strict=True):

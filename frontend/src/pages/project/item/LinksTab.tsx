@@ -3,8 +3,9 @@ import { ActionIcon, Button, Card, Group, Select, Stack, Table, Text, TextInput,
 import { IconCheck, IconPlus, IconTrash } from "@tabler/icons-react";
 import { api } from "@/api/client";
 import { useLinks, useProjectMutation } from "@/api/hooks";
+import { isRedacted } from "@/api/types";
 import type { ItemDetail, LinkView } from "@/api/types";
-import { ItemLink, StateBadge, SuspectBadge, TypeBadge } from "@/components/badges";
+import { ItemLink, RedactedItem, StateBadge, SuspectBadge, TypeBadge } from "@/components/badges";
 import { ItemPicker } from "@/components/ItemPicker";
 import { useProjectCtx } from "../ProjectLayout";
 import { tm, tx } from "@/lib/i18n";
@@ -23,6 +24,20 @@ export function LinksTab({ item }: { item: ItemDetail }) {
   const confirm = useProjectMutation(key, (id: string) => api.post(`/projects/${key}/links/${id}/confirm`, {}), { success: tx("Link confirmed") });
   const remove = useProjectMutation(key, (id: string) => api.del(`/projects/${key}/links/${id}`), { success: tx("Link removed") });
 
+  // remove and confirm (the same for every row; a redacted row only where the link is this project's own: outgoing)
+  const actions = (l: LinkView, lt: ReturnType<typeof model.link>) => can("contributor") && (
+    <Group gap={2} wrap="nowrap" justify="flex-end">
+      {l.suspect && can(lt?.confirm_min_role ?? "contributor") && (
+        <Tooltip label={tx("Reviewed — the link is still valid")}>
+          <ActionIcon variant="subtle" color="green" onClick={() => confirm.mutate(l.id)} data-testid="confirm-link"><IconCheck size={16} /></ActionIcon>
+        </Tooltip>
+      )}
+      <Tooltip label={tx("Remove link")}>
+        <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(l.id)} data-testid="remove-link"><IconTrash size={16} /></ActionIcon>
+      </Tooltip>
+    </Group>
+  );
+
   return (
     <Stack>
       {can("contributor") && <AddLink item={item} />}
@@ -37,7 +52,13 @@ export function LinksTab({ item }: { item: ItemDetail }) {
             </Text>
             <Table>
               <Table.Tbody>
-                {rows.map((l) => (
+                {rows.map((l) => isRedacted(l.other) ? (
+                  <Table.Tr key={l.id} data-testid={`link-${l.type}-redacted`}>
+                    <Table.Td colSpan={5}><RedactedItem project={l.other.project} /></Table.Td>
+                    <Table.Td w={200}>{l.suspect && <SuspectBadge />}</Table.Td>
+                    <Table.Td w={80}>{l.direction === "outgoing" && actions(l, lt)}</Table.Td>
+                  </Table.Tr>
+                ) : (
                   <Table.Tr key={l.id} data-testid={`link-${l.type}-${l.other.key}`}>
                     <Table.Td w={120}><ItemLink item={l.other} /></Table.Td>
                     <Table.Td><Text size="sm" lineClamp={1}>{l.other.title}</Text></Table.Td>
@@ -51,20 +72,7 @@ export function LinksTab({ item }: { item: ItemDetail }) {
                         {l.suspect && <SuspectBadge reason={l.suspect_reason} />}
                       </Group>
                     </Table.Td>
-                    <Table.Td w={80}>
-                      {can("contributor") && (
-                        <Group gap={2} wrap="nowrap" justify="flex-end">
-                          {l.suspect && can(lt?.confirm_min_role ?? "contributor") && (
-                            <Tooltip label={tx("Reviewed — the link is still valid")}>
-                              <ActionIcon variant="subtle" color="green" onClick={() => confirm.mutate(l.id)} data-testid="confirm-link"><IconCheck size={16} /></ActionIcon>
-                            </Tooltip>
-                          )}
-                          <Tooltip label={tx("Remove link")}>
-                            <ActionIcon variant="subtle" color="red" onClick={() => remove.mutate(l.id)}><IconTrash size={16} /></ActionIcon>
-                          </Tooltip>
-                        </Group>
-                      )}
-                    </Table.Td>
+                    <Table.Td w={80}>{actions(l, lt)}</Table.Td>
                   </Table.Tr>
                 ))}
               </Table.Tbody>

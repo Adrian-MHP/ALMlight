@@ -2,8 +2,9 @@ import { ActionIcon, Badge, Button, Card, Divider, Group, Loader, ScrollArea, St
 import { IconExternalLink, IconX } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
 import { useItem, useLinks } from "@/api/hooks";
+import { isRedacted } from "@/api/types";
 import { FieldsView } from "@/components/FieldsForm";
-import { StateBadge, TypeBadge } from "@/components/badges";
+import { RedactedItem, StateBadge, TypeBadge } from "@/components/badges";
 import { RichText } from "@/components/rich/RichText";
 import { WorkflowViewer } from "@/components/WorkflowViewer";
 import { fmtDateTime } from "@/lib/format";
@@ -45,8 +46,10 @@ export function ItemPreview({ projectKey, itemKey, model, onClose }: { projectKe
                   <Text size="xs" c="dimmed">{label}</Text>
                   {ls.map((l) => (
                     <Group key={l.id} gap={6} wrap="nowrap">
-                      <Text component={Link} to={`/p/${projectKey}/items/${l.other.key}`} className="item-key" size="sm">{l.other.key}</Text>
-                      <Text size="sm" truncate>{l.other.title}</Text>
+                      {isRedacted(l.other) ? <RedactedItem project={l.other.project} /> : <>
+                        <Text component={Link} to={`/p/${projectKey}/items/${l.other.key}`} className="item-key" size="sm">{l.other.key}</Text>
+                        <Text size="sm" truncate>{l.other.title}</Text>
+                      </>}
                       {l.suspect && <Badge size="xs" color="orange">{tx("suspect")}</Badge>}
                     </Group>
                   ))}

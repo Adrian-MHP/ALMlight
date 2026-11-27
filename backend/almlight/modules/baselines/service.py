@@ -22,9 +22,14 @@ from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.items.service import diff_versions
 from almlight.modules.links import service as links
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, may_read, redacted_ref
 from almlight.modules.projects.models import Project
 
 REVISION_RULES = ("latest", "released")
+
+
+def _link_order(r: dict[str, Any]) -> tuple[str, str]:
+    return r["type"], r["source"] if isinstance(r["source"], str) else ""
 
 
 def get_baseline(db: Session, project: Project, baseline_id: uuid.UUID) -> Baseline:
@@ -140,8 +145,10 @@ def _baseline_snapshot(db: Session, baseline: Baseline) -> tuple[dict[uuid.UUID,
     return {it.id: v for _, v, it in entries}, link_keys
 
 
-def compare(db: Session, project: Project, a: Baseline, b: Baseline | None) -> dict[str, Any]:
-    """Differences from baseline ``a`` to baseline ``b`` (or to the current state if ``b`` is None)."""
+def compare(db: Session, project: Project, a: Baseline, b: Baseline | None, *, viewer: Viewer
+            ) -> dict[str, Any]:
+    """Differences from baseline ``a`` to baseline ``b`` (or to the current state if ``b`` is None). The end of a link
+    in a project ``viewer`` cannot read is shown as {project, redacted} instead of its key."""
     va, la = _baseline_snapshot(db, a)
     vb, lb = _baseline_snapshot(db, b) if b else _current_snapshot(db, project)
     if b is None and a.scope_root_id is not None:
@@ -168,11 +175,21 @@ def compare(db: Session, project: Project, a: Baseline, b: Baseline | None) -> d
                         "changes": diff_versions(va[i], vb[i])})
     keys = {it.id: it.key for it in items.values()}
     extra_ids = {x for lk in la | lb for x in lk[1:]} - set(keys)
+    hidden: dict[uuid.UUID, uuid.UUID] = {}  # item id -> project it lies in, for items the viewer cannot read
     if extra_ids:
-        keys.update({it.id: it.key for it in db.execute(select(Item).where(Item.id.in_(extra_ids))).scalars()})
+        for it in db.execute(select(Item).where(Item.id.in_(extra_ids))).scalars():
+            if may_read(db, viewer, it.project_id, project):
+                keys[it.id] = it.key
+            else:
+                hidden[it.id] = it.project_id
+
+    def end(item_id: uuid.UUID) -> Any:
+        if item_id in hidden:
+            return redacted_ref(db, hidden[item_id])
+        return keys.get(item_id, str(item_id))
 
     def link_view(lk: tuple) -> dict[str, Any]:
-        return {"type": lk[0], "source": keys.get(lk[1], str(lk[1])), "target": keys.get(lk[2], str(lk[2]))}
+        return {"type": lk[0], "source": end(lk[1]), "target": end(lk[2])}
 
     for lst in (added, removed, changed):
         lst.sort(key=lambda r: (r["type_key"], r["key"]))
@@ -181,7 +198,7 @@ def compare(db: Session, project: Project, a: Baseline, b: Baseline | None) -> d
         "to": {"id": str(b.id), "name": b.name} if b else {"id": None, "name": "Current state"},
         "items": {"added": added, "removed": removed, "changed": changed, "unchanged": unchanged},
         "links": {
-            "added": sorted((link_view(lk) for lk in lb - la), key=lambda r: (r["type"], r["source"])),
-            "removed": sorted((link_view(lk) for lk in la - lb), key=lambda r: (r["type"], r["source"])),
+            "added": sorted((link_view(lk) for lk in lb - la), key=_link_order),
+            "removed": sorted((link_view(lk) for lk in la - lb), key=_link_order),
         },
     }

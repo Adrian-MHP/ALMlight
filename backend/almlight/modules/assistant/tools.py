@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from almlight.core import richtext
 from almlight.core.errors import Forbidden, ValidationFailed
+from almlight.modules.audit import service as audit_svc
 from almlight.modules.audit.models import AuditEntry
 from almlight.modules.functional import service as functional_svc
 from almlight.modules.identity.models import User
@@ -24,7 +25,7 @@ from almlight.modules.items.models import Item
 from almlight.modules.items.query import parse_query
 from almlight.modules.links import service as links_svc
 from almlight.modules.projects import service as projects_svc
-from almlight.modules.projects.access import has_role
+from almlight.modules.projects.access import has_role, redacted_label, redacted_text
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import service as verification_svc
 
@@ -175,9 +176,12 @@ def _get_item(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     labels = {f.key: f.label for f in (t.fields if t else [])}
     links = [{"type": ctx.project.model.link_type(v.link.type_key).label
               if ctx.project.model.link_type(v.link.type_key) else v.link.type_key,
-              "direction": v.direction, "item": v.other.key, "title": v.other.title,
+              "direction": v.direction,
+              # an item of a project the person cannot read is only named by its project
+              "item": v.other.key if v.other else redacted_label(ctx.db, v.hidden_project),
+              "title": v.other.title if v.other else None,
               "suspect": v.link.suspect or None}
-             for v in links_svc.links_of(ctx.db, item)[:MAX_ROWS]]
+             for v in links_svc.links_of(ctx.db, item, viewer=ctx.user)[:MAX_ROWS]]
     owner = ctx.db.get(User, item.owner_id) if item.owner_id else None
     return {**_item_row(ctx, item), "description": _text(item.description),
             "fields": {labels.get(k, k): _shown(v) for k, v in item.fields.items() if v not in (None, "", [])},
@@ -190,7 +194,7 @@ def _coverage(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     type_key = _str(args, "type")
     if ctx.project.model.item_type(type_key) is None:
         raise ValidationFailed(f"Unknown item type '{type_key}' — project_overview lists them")
-    data = verification_svc.coverage(ctx.db, ctx.project, type_key)
+    data = verification_svc.coverage(ctx.db, ctx.project, type_key, viewer=ctx.user)
     gaps = [{"key": r["key"], "title": r["title"], "refined_by": r["refined_by"], "satisfied_by": r["satisfied_by"],
              "test_cases": r["verified_by"], "verification": r["verification"]}
             for r in data.get("rows", [])
@@ -205,9 +209,11 @@ def _coverage(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
 def _impact(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     item = _item(ctx, _str(args, "key"))
-    rows = links_svc.impact_analysis(ctx.db, ctx.project, item)[:MAX_ROWS]
-    return {"item": item.key, "affected": [{"key": r.get("key"), "title": r.get("title"), "via": r.get("via"),
-                                            "depth": r.get("depth")} for r in rows]}
+    rows = links_svc.impact_analysis(ctx.db, ctx.project, item, viewer=ctx.user)[:MAX_ROWS]
+    return {"item": item.key, "affected": [
+        {"key": r["item"].key, "title": r["item"].title, "via": r.get("via"), "depth": r.get("depth")} if r["item"]
+        else {"key": redacted_label(ctx.db, r["hidden_project"]),
+              "via": r.get("via"), "depth": r.get("depth")} for r in rows]}
 
 
 def _history(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -218,8 +224,11 @@ def _history(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         item = _item(ctx, key)
         stmt = stmt.where(AuditEntry.related_ids.contains([str(item.id)]))
     rows = ctx.db.execute(stmt.order_by(AuditEntry.id.desc()).limit(limit)).scalars().all()
-    return {"changes": [{"at": r.ts.isoformat(timespec="minutes"), "who": r.actor_name, "what": r.summary}
-                        for r in rows]}
+    # entries that name items of projects the person cannot read
+    hidden = audit_svc.hidden_projects(ctx.db, list(rows), viewer=ctx.user, home=ctx.project)
+    return {"changes": [{"at": r.ts.isoformat(timespec="minutes"), "who": None if r.id in hidden else r.actor_name,
+                         "what": audit_svc.redacted_entry(ctx.db, r, hidden[r.id], None)["summary"] if r.id in hidden
+                         else r.summary} for r in rows]}
 
 
 def _documents(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -235,7 +244,7 @@ def _documents(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     root = _item(ctx, key)
     if root.type_key not in document_types:
         raise ValidationFailed(f"{root.key} is not a document — call documents without a key to see them")
-    snapshot = documents_svc.snapshot_for(ctx.db, ctx.project, root, at=None, baseline=None)
+    snapshot = documents_svc.snapshot_for(ctx.db, ctx.project, root, at=None, baseline=None, viewer=ctx.user)
     limit = _int(args, "limit", 60, 1, 200)
     nodes = []
     for n in list(snapshot.walk())[:limit]:
@@ -264,7 +273,7 @@ def _plans(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     for r in releases:
         if key and r.key != key.upper():
             continue
-        p = plan_of(ctx.db, ctx.project, r, with_items=bool(key), tree=tree)
+        p = plan_of(ctx.db, ctx.project, r, with_items=bool(key), tree=tree, viewer=ctx.user)
         row = {k: p.get(k) for k in ("key", "title", "kind", "state_label", "start_date", "due_date", "goal",
                                      "total", "done", "progress", "status", "estimate", "capacity", "parent")}
         if key:
@@ -273,6 +282,15 @@ def _plans(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         out.append({k: v for k, v in row.items() if v is not None})
     out.sort(key=lambda r: (r.get("start_date") or r.get("due_date") or "9999", r["key"]))
     return {"plans": out}
+
+
+def _bom_line(r: dict[str, Any]) -> dict[str, Any]:
+    """A BOM line for the model; a line of a project the person cannot read is named by its project, as everywhere."""
+    line = {k: r[k] for k in ("level", "key", "title", "quantity", "unit", "find_number", "total_quantity",
+                             "part_number", "project", "redacted") if r.get(k) is not None}
+    if r.get("redacted"):
+        line["key"] = redacted_text(r["project"])
+    return line
 
 
 def _bom(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -285,10 +303,9 @@ def _bom(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         found = where_used(ctx.project.key, item.key, ctx.user, ctx.db)
         return {"item": item.key, "used_in": [" / ".join(step["key"] for step in path)
                                               for path in found.get("paths", [])][:MAX_ROWS]}
-    rows = bom_rows(ctx.db, ctx.project, item)[:MAX_ROWS]
+    rows = bom_rows(ctx.db, ctx.project, item, viewer=ctx.user)[:MAX_ROWS]
     return {"item": item.key, "title": item.title,
-            "rows": [{k: r[k] for k in ("level", "key", "title", "quantity", "unit", "find_number",
-                                        "total_quantity", "part_number") if r.get(k) is not None} for r in rows]}
+            "rows": [_bom_line(r) for r in rows]}
 
 
 def _risks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:

@@ -4,7 +4,7 @@ import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useSearchParams } from "react-router-dom";
 import { useFeatureModel, useItems, useMaturity, useTree } from "@/api/hooks";
 import type { MaturityRow, TreeNode } from "@/api/types";
-import { ItemLink, MaturityDot, StateBadge } from "@/components/badges";
+import { ItemLink, MaturityDot, RedactedItem, StateBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
 import { useProjectCtx } from "./ProjectLayout";
 import { BomView } from "./BomView";
@@ -78,6 +78,15 @@ function Node({ node, depth, maturity, hidden, hiddenLinks }: {
   node: TreeNode; depth: number; maturity: Map<string, MaturityRow>; hidden: Set<string>; hiddenLinks: Set<string>;
 }) {
   const [open, setOpen] = useState(depth < 3);
+  if (node.redacted) {  // a platform module of a project the user cannot read: the place in the structure, nothing of the item
+    return (
+      <Group className="tree-row" gap="xs" wrap="nowrap" style={{ paddingLeft: depth * 20 }} data-testid="tree-redacted">
+        <span style={{ width: 28 }} />
+        <RedactedItem project={node.project ?? ""} />
+        {node.link?.attributes?.quantity ? <Text size="xs" c="dimmed">× {String(node.link.attributes.quantity)}</Text> : null}
+      </Group>
+    );
+  }
   const m = maturity.get(node.key);
   const level = node.fields.level as string | undefined;
   const reuse = node.fields.reuse_strategy as string | undefined;

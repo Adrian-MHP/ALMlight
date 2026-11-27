@@ -48,7 +48,7 @@ def document(project_key: str, item_key: str, at: str | None = None, baseline: u
     project = get_project(db, project_key, user)
     root = items_svc.get_item(db, project, item_key)
     snap = build_snapshot(db, project, root, at=service.parse_at(at), baseline_id=baseline, variant_key=variant,
-                          numbering=numbering, locale=locale)
+                          numbering=numbering, locale=locale, viewer=user)
     return snapshot_json(snap)
 
 
@@ -56,9 +56,11 @@ def document(project_key: str, item_key: str, at: str | None = None, baseline: u
 def document_history(project_key: str, item_key: str, limit: int = 500, user: User = Depends(current_user),
                      db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
-    out = service.history(db, project, items_svc.get_item(db, project, item_key), min(limit, 2000))
+    root = items_svc.get_item(db, project, item_key)
+    out = service.history(db, project, root, min(limit, 2000), viewer=user, locale=locale)
     for e in out["entries"]:
-        e["summary"] = tr(e["summary"], locale)
+        if not e.get("redacted"):
+            e["summary"] = tr(e["summary"], locale)
     return out
 
 
@@ -71,7 +73,7 @@ def compare_documents(project_key: str, body: CompareIn, user: User = Depends(cu
         project = get_project(db, side.project, user) if side.project else home
         root = items_svc.get_item(db, project, side.document)
         return service.snapshot_for(db, project, root, at=side.at, baseline=side.baseline, variant=side.variant,
-                                    locale=locale)
+                                    locale=locale, viewer=user)
 
     return service.compare(db, snap(body.left), snap(body.right), fields=body.fields)
 
@@ -99,7 +101,7 @@ def document_comments(project_key: str, item_key: str, resolved: bool = True, us
                       db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user)
     root = items_svc.get_item(db, project, item_key)
-    snap = build_snapshot(db, project, root, numbering=False)
+    snap = build_snapshot(db, project, root, numbering=False, viewer=user)
     ids = [root.id, *[n.item_id for n in snap.walk()]]
     keys = dict(db.execute(select(Item.id, Item.key).where(Item.id.in_(ids))).all())
     comments = db.execute(select(Comment).where(Comment.item_id.in_(ids), Comment.deleted_at.is_(None))

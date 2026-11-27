@@ -30,7 +30,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
 from almlight.modules.planning import schedule as sched
-from almlight.modules.projects.access import get_project, require_role
+from almlight.modules.projects.access import Viewer, get_project, may_read, require_role
 from almlight.modules.projects.models import Project, ProjectMember
 from almlight.modules.workflow.models import WorkflowEvent
 
@@ -87,7 +87,9 @@ def _descendants(tree: dict[uuid.UUID, list[uuid.UUID]], root: uuid.UUID) -> lis
 
 
 def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
-            tree: dict[uuid.UUID, list[uuid.UUID]] | None = None) -> dict[str, Any]:
+            tree: dict[uuid.UUID, list[uuid.UUID]] | None = None, viewer: Viewer) -> dict[str, Any]:
+    """A plan with its progress. Items of other projects planned into it (a cross-project link) count and show only
+    when ``viewer`` can read their project: what they would add — state, estimate, title — is theirs."""
     sem = project.model.semantics
     tree = tree if tree is not None else _sub_plans(db, project)
     scope_ids = [release.id, *_descendants(tree, release.id)]
@@ -99,6 +101,8 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
     rows: list[Item] = []
     planned_in: dict[uuid.UUID, uuid.UUID] = {}
     for it, target in pairs:
+        if not may_read(db, viewer, it.project_id, project):
+            continue
         if it.id not in planned_in:
             rows.append(it)
             planned_in[it.id] = target
@@ -134,8 +138,9 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
                       key=lambda c: (str(c.fields.get("start_date") or c.fields.get("due_date") or "9999"), c.seq))
     children_ids = [c.id for c in children]
     keys = {c.id: c.key for c in children}
-    if parent:
-        keys[parent] = db.execute(select(Item.key).where(Item.id == parent)).scalar()
+    if parent:  # the parent plan may lie in another project
+        parent_row = db.execute(select(Item.key, Item.project_id).where(Item.id == parent)).first()
+        keys[parent] = parent_row[0] if parent_row and may_read(db, viewer, parent_row[1], project) else None
     out: dict[str, Any] = {
         "key": release.key, "title": release.title, "kind": release.fields.get("kind") or "release",
         "state": release.state, "state_label": rel_state.label if rel_state else release.state,
@@ -162,7 +167,8 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
                                  "version": it.version_label, "owner": users.ref(it.owner_id),
                                  "done": it.id in done_ids, "estimate": it.fields.get(est_key),
                                  "plan": plan_keys.get(planned_in[it.id])})
-        out["child_plans"] = [plan_of(db, project, child, with_items=False, tree=tree) for child in children]
+        out["child_plans"] = [plan_of(db, project, child, with_items=False, tree=tree, viewer=viewer)
+                              for child in children]
         out["burnup"] = _burnup(db, project, rows, start, due, today, est_key)
     return out
 
@@ -208,7 +214,7 @@ def plans(project_key: str, user: User = Depends(current_user), db: Session = De
     releases = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == t.key,
                                              Item.deleted_at.is_(None))).scalars().all()
     tree = _sub_plans(db, project)
-    out = [plan_of(db, project, r, with_items=False, tree=tree) for r in releases]
+    out = [plan_of(db, project, r, with_items=False, tree=tree, viewer=user) for r in releases]
     out.sort(key=lambda r: (r["start_date"] or r["due_date"] or "9999", r["key"]))
     plannable = list(project.model.link_type(sem.planned_link).sources)
     return {"enabled": True, "type": t.key, "type_label": t.label, "releases": out, "plannable_types": plannable,
@@ -220,7 +226,7 @@ def plan(project_key: str, release_key: str, user: User = Depends(current_user),
          db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     release = items_svc.get_item(db, project, release_key)
-    return plan_of(db, project, release, with_items=True)
+    return plan_of(db, project, release, with_items=True, viewer=user)
 
 
 # --- timeline ---------------------------------------------------------------------------------------------------
@@ -244,7 +250,8 @@ def _deps(db: Session, project: Project, ids: dict[uuid.UUID, Item]) -> list[tup
     return out
 
 
-def _schedule(db: Session, project: Project) -> tuple[list[dict[str, Any]], dict[uuid.UUID, Item], list[sched.Dep]]:
+def _schedule(db: Session, project: Project, *, viewer: Viewer
+              ) -> tuple[list[dict[str, Any]], dict[uuid.UUID, Item], list[sched.Dep]]:
     """Timeline rows (with internal ``_start``/``_due``/``_id``), the items and the dependencies between them."""
     sem = project.model.semantics
     types = [t for t in (sem.release_type, sem.task_type) if t and project.model.item_type(t)]
@@ -270,7 +277,7 @@ def _schedule(db: Session, project: Project) -> tuple[list[dict[str, Any]], dict
         if is_task:
             progress = 1.0 if st and st.category in DONE else _num(it.fields.get("progress")) / 100
         else:
-            progress = plan_of(db, project, it, with_items=False, tree=tree)["progress"]
+            progress = plan_of(db, project, it, with_items=False, tree=tree, viewer=viewer)["progress"]
         parent_id = parent_of.get(it.id) if not is_task else planned.get(it.id)
         start, due = _date(it.fields.get("start_date")), _date(it.fields.get("due_date"))
         if kind == "milestone" and due and not start:
@@ -318,7 +325,7 @@ def timeline(project_key: str, baseline: uuid.UUID | None = None, user: User = D
     sem = project.model.semantics
     if not any(t and project.model.item_type(t) for t in (sem.release_type, sem.task_type)):
         return {"enabled": False, "rows": []}
-    rows, ids, deps = _schedule(db, project)
+    rows, ids, deps = _schedule(db, project, viewer=user)
     dated, live = _dated(rows, deps)
     sched.slack(dated, live, _deadlines(dated))
     conflicts = [{"item": d.succ, "depends_on": d.pred, "type": d.type, "lag": d.lag,
@@ -434,7 +441,7 @@ def auto_schedule(project_key: str, body: ScheduleIn, user: User = Depends(curre
     move as an ordinary item change."""
     project = get_project(db, project_key, user)
     require_role(db, project, user, "contributor")
-    rows, ids, deps = _schedule(db, project)
+    rows, ids, deps = _schedule(db, project, viewer=user)
     dated, live = _dated(rows, deps)
     fixed = _fixed(db, project, ids, dated, body.plan)
     old = {k: (r["_start"], r["_due"]) for k, r in dated.items()}
@@ -499,7 +506,7 @@ def resources(project_key: str, start: date | None = None, weeks: int = Query(de
     today = utcnow().date()
     first = start or today
     first -= timedelta(days=first.weekday())
-    rows, ids, deps = _schedule(db, project)
+    rows, ids, deps = _schedule(db, project, viewer=user)
     dated, _ = _dated(rows, deps)
     owner, hours, per_day, _ = _resource_input(db, project, dated, ids)
     load: dict[str, dict[date, float]] = defaultdict(lambda: defaultdict(float))
@@ -567,7 +574,7 @@ def level_resources(project_key: str, body: LevelIn, user: User = Depends(curren
     project = get_project(db, project_key, user)
     require_role(db, project, user, "contributor")
     today = utcnow().date()
-    rows, ids, deps = _schedule(db, project)
+    rows, ids, deps = _schedule(db, project, viewer=user)
     dated, live = _dated(rows, deps)
     fixed = _fixed(db, project, ids, dated, body.plan)
     owner, hours, per_day, _ = _resource_input(db, project, dated, ids)

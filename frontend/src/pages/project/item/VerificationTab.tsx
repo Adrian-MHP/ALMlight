@@ -1,7 +1,7 @@
 import { Alert, Card, Group, Table, Text } from "@mantine/core";
 import { useVerification } from "@/api/hooks";
 import type { ItemDetail } from "@/api/types";
-import { ItemLink, SuspectBadge, VerificationBadge } from "@/components/badges";
+import { ItemLink, RedactedItem, SuspectBadge, VerificationBadge } from "@/components/badges";
 import { fmtDateTime } from "@/lib/format";
 import { useProjectCtx } from "../ProjectLayout";
 import { tx } from "@/lib/i18n";
@@ -24,7 +24,14 @@ export function VerificationTab({ item }: { item: ItemDetail }) {
           <Table>
             <Table.Thead><Table.Tr><Table.Th>{tx("Test case")}</Table.Th><Table.Th>{tx("Status")}</Table.Th><Table.Th>{tx("Last result")}</Table.Th><Table.Th>{tx("Executed")}</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>
-              {data.tests.map((t) => (
+              {data.tests.map((t, i) => t.redacted ? (
+                <Table.Tr key={`redacted-${i}`}>
+                  <Table.Td><RedactedItem project={t.project} /></Table.Td>
+                  <Table.Td><Group gap={4}><VerificationBadge status={t.status} />{t.suspect && <SuspectBadge />}</Group></Table.Td>
+                  <Table.Td><Text size="sm">–</Text></Table.Td>
+                  <Table.Td><Text size="xs">–</Text></Table.Td>
+                </Table.Tr>
+              ) : (
                 <Table.Tr key={t.key}>
                   <Table.Td><ItemLink item={t} withTitle /></Table.Td>
                   <Table.Td><Group gap={4}><VerificationBadge status={t.status} />{t.suspect && <SuspectBadge />}</Group></Table.Td>

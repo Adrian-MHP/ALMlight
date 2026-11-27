@@ -31,9 +31,11 @@ from sqlalchemy.orm import Session
 from almlight.core import events, i18n
 from almlight.core.config import get_settings
 from almlight.core.db import utcnow
+from almlight.modules.audit import service as audit_svc
 from almlight.modules.identity.models import User
 from almlight.modules.items.models import Item
 from almlight.modules.notifications.models import Notification, Subscription
+from almlight.modules.projects.access import readable_pairs
 from almlight.modules.projects.metamodel import ROLE_RANK
 from almlight.modules.projects.models import Project, ProjectMember
 
@@ -73,7 +75,11 @@ def _has_watchers(db: Session, project_id: uuid.UUID) -> bool:
     return cache[project_id]
 
 
-def on_audit(db: Session, entry: Any, actor: User | None) -> None:
+def on_audit(db: Session, entry: Any, actor: User | None, foreign: dict[uuid.UUID, uuid.UUID]) -> None:
+    """Notify the people the entry concerns. ``foreign`` (item id -> project id): the items it names that lie in another
+    project than the entry. A recipient must be able to read the entry's own project (else nobody tells them about
+    it, e.g. the owner of an item of another project that a change order touched) and, to see its text, every project
+    in ``foreign`` (else the title is generic)."""
     project_id = entry.project_id
     if project_id is None:
         return
@@ -129,10 +135,17 @@ def on_audit(db: Session, entry: Any, actor: User | None) -> None:
     if primary is None and entry.related_ids:
         primary = entry.related_ids[0]
     key = db.execute(select(Item.key).where(Item.id == primary)).scalar() if primary else None
+    other_projects = set(foreign.values())
+    allowed = readable_pairs(db, candidates, {project_id, *other_projects})  # who can read what: one query
     buffer = db.info.setdefault("notif_buffer", [])
     for uid, kind in candidates.items():
-        buffer.append({"user_id": uid, "project_id": project_id, "kind": kind, "title": entry.summary[:300],
-                       "body": details.get("excerpt"), "item_key": key, "actor": entry.actor_name})
+        if (uid, project_id) not in allowed:  # cannot open the entry's own project: nothing to tell
+            continue
+        title, item_key = entry.summary[:300], key
+        if not all((uid, p) in allowed for p in other_projects):
+            title, item_key = audit_svc.generic_summary(action), None  # this person cannot read the other end
+        buffer.append({"user_id": uid, "project_id": project_id, "kind": kind, "title": title,
+                       "body": details.get("excerpt"), "item_key": item_key, "actor": entry.actor_name})
 
 
 @event.listens_for(Session, "before_commit")

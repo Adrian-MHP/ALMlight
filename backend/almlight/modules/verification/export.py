@@ -30,6 +30,7 @@ from almlight.core.db import utcnow
 from almlight.core.errors import ValidationFailed
 from almlight.modules.io import xlsx_safe
 from almlight.modules.items.models import Item
+from almlight.modules.projects.access import Viewer
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import metrics, service
 from almlight.modules.verification.models import RESULTS
@@ -100,10 +101,10 @@ def padded_steps(view: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = True, for_pdf: bool = False
-                     ) -> dict[str, Any]:
+def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = True, for_pdf: bool = False,
+                     viewer: Viewer) -> dict[str, Any]:
     """Run properties, summary, records (with step results), requirements and defects of one run."""
-    summary = metrics.run_summary(db, project, run, coverage_limit=None)
+    summary = metrics.run_summary(db, project, run, coverage_limit=None, viewer=viewer)
     views = service.records_view(db, project, run)
     if steps and sum(len(v["steps"]) for v in views) > MAX_STEP_ROWS:
         if for_pdf:  # the PDF has no steps=false: its parameter is steps=none

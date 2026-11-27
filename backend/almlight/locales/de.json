@@ -11,6 +11,23 @@
   "'{}' is not a valid branch name": "„{1}“ ist kein gültiger Branch-Name",
   "'{}' is not true or false": "„{1}“ ist weder true noch false",
   "'{}:' needs a value": "„{1}:“ braucht einen Wert",
+  "A change involving another project": "Eine Änderung mit Bezug zu einem anderen Projekt",
+  "A link to another project changed": "Eine Verknüpfung zu einem anderen Projekt wurde geändert",
+  "List at least one affected item": "Mindestens ein betroffenes Objekt auflisten",
+  "Release it in its own project": "In seinem eigenen Projekt freigeben",
+  "{} has not been revised under {}": "{1} wurde nicht unter {2} überarbeitet",
+  "{} is marked 'add' but was already released": "{1} ist als „add“ markiert, wurde aber schon freigegeben",
+  "{} is not released": "{1} ist nicht freigegeben",
+  "{} left {} item(s) of other projects untouched: release them in their own project": "{1} hat {2} Objekt(e) anderer Projekte unverändert gelassen: im jeweiligen Projekt freigeben",
+  "an item in project {}": "ein Objekt in Projekt {1}",
+  "an item in project {} is not released": "ein Objekt in Projekt {1} ist nicht freigegeben",
+  "Needs role '{}'": "Benötigt die Rolle „{1}“",
+  "The test run has no test cases": "Der Testlauf hat keine Testfälle",
+  "{} test case(s) not executed yet": "{1} Testfall(älle) noch nicht ausgeführt",
+  "Unknown guard '{}'": "Unbekannte Bedingung „{1}“",
+  "{} is in state '{}', not released": "{1} ist im Zustand „{2}“, nicht freigegeben",
+  "{}: {} is checked out by {}": "{1}: {2} ist von {3} ausgecheckt",
+  "{} item(s) marked (hidden) were skipped: they belong to a project that the person who exported the file could not read": "{1} mit „(hidden)“ markierte Einträge wurden übersprungen: sie gehören zu einem Projekt, das die Person, die die Datei exportiert hat, nicht lesen konnte",
   "A collection needs at least one document before it can be closed": "Eine Sammlung braucht mindestens ein Dokument, bevor sie geschlossen werden kann",
   "A document selection needs the key of the document": "Eine Auswahl aus einem Dokument braucht den Schlüssel des Dokuments",
   "A project needs at least one manager": "Ein Projekt braucht mindestens einen Manager",
@@ -580,6 +597,7 @@
   "Test case": "Testfall",
   "Executed by": "Ausgeführt von",
   "Executed at": "Ausgeführt am",
-  "full text in the Excel/JSON export": "vollständiger Text im Excel-/JSON-Export"
+  "full text in the Excel/JSON export": "vollständiger Text im Excel-/JSON-Export",
+  "Change involving project {project}, which you cannot read": "Änderung mit Bezug zu Projekt {project}, auf das Sie keinen Zugriff haben"
  }
 }

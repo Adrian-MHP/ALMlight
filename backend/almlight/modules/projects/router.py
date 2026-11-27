@@ -13,6 +13,7 @@ from almlight.core.db import get_db
 from almlight.core.deps import admin_user, current_user, ui_locale
 from almlight.core.i18n import tr
 from almlight.core.schemas import Ok, UserDirectory
+from almlight.modules.audit import service as audit_svc
 from almlight.modules.audit.models import AuditEntry
 from almlight.modules.audit.service import verify_chain
 from almlight.modules.identity.models import User
@@ -179,7 +180,9 @@ def audit_log(project_key: str, action: str | None = None, limit: int = Query(de
     if before_id:
         stmt = stmt.where(AuditEntry.id < before_id)
     rows = db.execute(stmt.order_by(AuditEntry.id.desc()).limit(limit)).scalars().all()
-    return [{"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
+    hidden = audit_svc.hidden_projects(db, list(rows), viewer=user, home=project)  # naming unreadable items
+    return [audit_svc.redacted_entry(db, e, hidden[e.id], locale) if e.id in hidden else
+            {"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
              "entity_type": e.entity_type, "entity_id": e.entity_id, "summary": tr(e.summary, locale),
              "details": e.details, "hash": e.hash} for e in rows]
 

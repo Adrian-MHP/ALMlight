@@ -16,6 +16,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import state_def
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import service
 from almlight.modules.verification.models import RESULTS, TestRecord
@@ -113,7 +114,7 @@ def _defects(db: Session, project: Project, rows: list[tuple[TestRecord, Item]])
 
 
 def coverage(db: Session, project: Project, run: Item, rows: list[tuple[TestRecord, Item]],
-             limit: int | None = MAX_COVERAGE_ROWS) -> dict[str, Any]:
+             limit: int | None = MAX_COVERAGE_ROWS, *, viewer: Viewer) -> dict[str, Any]:
     """The verified targets (requirements …) of the run's test cases: the status in this run and the overall status
     now (:func:`verification_status`, which reads current versions and links)."""
     types = service._verification_link_types(project)
@@ -137,7 +138,8 @@ def coverage(db: Session, project: Project, run: Item, rows: list[tuple[TestReco
         run_status[tid] = ("failed" if any(x in ("failed", "blocked") for x in results)
                            else "not_run" if any(x in ("not_run", "skipped") for x in results) else "passed")
     variant = run.fields.get("variant") or None
-    overall = service.verification_status(db, project, [t for t, _ in linked.values()], variant) if linked else {}
+    overall = (service.verification_status(db, project, [t for t, _ in linked.values()], variant, viewer=viewer)
+               if linked else {})
     totals = {"passed": 0, "failed": 0, "not_run": 0}
     for s in run_status.values():
         totals[s] += 1
@@ -152,8 +154,8 @@ def coverage(db: Session, project: Project, run: Item, rows: list[tuple[TestReco
             "rows": table if limit is None else table[:limit]}
 
 
-def run_summary(db: Session, project: Project, run: Item, *, coverage_limit: int | None = MAX_COVERAGE_ROWS
-                ) -> dict[str, Any]:
+def run_summary(db: Session, project: Project, run: Item, *, coverage_limit: int | None = MAX_COVERAGE_ROWS,
+                viewer: Viewer) -> dict[str, Any]:
     """Everything the run's overview shows, from a handful of queries (definitions: docs/12)."""
     rows = service.records_of(db, run)
     records = [r for r, _ in rows]
@@ -205,7 +207,8 @@ def run_summary(db: Session, project: Project, run: Item, *, coverage_limit: int
         "deleted_cases": sum(1 for _, tc in rows if tc.deleted_at is not None),
         "pinned": sum(1 for r in records if r.pinned),
         "time": _time(db, project, run, rows),
-        "testers": testers, "sources": sources, "coverage": coverage(db, project, run, rows, coverage_limit),
+        "testers": testers, "sources": sources,
+        "coverage": coverage(db, project, run, rows, coverage_limit, viewer=viewer),
         "generated_at": utcnow().isoformat(),
     }
 

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api, downloadUrl, qs } from "@/api/client";
 import { useBom, useProjectMutation } from "@/api/hooks";
 import type { BomRow } from "@/api/types";
+import { RedactedItem } from "@/components/badges";
 import { useProjectCtx } from "./ProjectLayout";
 import { tx } from "@/lib/i18n";
 
@@ -37,7 +38,18 @@ export function BomView({ rootKey }: { rootKey: string }) {
               <Table.Th ta="right">{tx("Qty")}</Table.Th><Table.Th>{tx("Unit")}</Table.Th><Table.Th ta="right">{tx("Total")}</Table.Th><Table.Th>{tx("Effectivity")}</Table.Th><Table.Th /></Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {(data?.rows ?? []).map((r) => <BomLine key={r.link_id} row={r} editable={editable} />)}
+            {(data?.rows ?? []).map((r) => r.redacted ? (
+              <Table.Tr key={r.link_id} data-testid="bom-redacted">
+                <Table.Td><Text size="xs" className="mono">{".".repeat(r.level)}{r.level}</Text></Table.Td>
+                <Table.Td><Text size="sm" className="mono">{r.find_number ?? ""}</Text></Table.Td>
+                <Table.Td style={{ paddingLeft: 8 + (r.level - 1) * 14 }}><RedactedItem project={r.project} /></Table.Td>
+                <Table.Td /><Table.Td />
+                <Table.Td ta="right"><Text size="sm">{r.quantity ?? 1}</Text></Table.Td>
+                <Table.Td><Text size="sm">{r.unit ?? ""}</Text></Table.Td>
+                <Table.Td ta="right"><Text size="sm" fw={600}>{r.total_quantity}</Text></Table.Td>
+                <Table.Td /><Table.Td />
+              </Table.Tr>
+            ) : <BomLine key={r.link_id} row={r} editable={editable} />)}
             {data && data.rows.length === 0 && <Table.Tr><Table.Td colSpan={10}><Text c="dimmed" ta="center" py="md">{tx("No components{v}.", { v: effective ? tx(" effective on this date") : "" })}</Text></Table.Td></Table.Tr>}
           </Table.Tbody>
         </Table>

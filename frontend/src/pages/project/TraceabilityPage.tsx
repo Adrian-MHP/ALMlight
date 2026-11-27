@@ -4,7 +4,8 @@ import { IconCheck } from "@tabler/icons-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@/api/client";
 import { useCoverage, useFeatureModel, useProjectMutation, useSuspects, useTraceMatrix } from "@/api/hooks";
-import { ItemLink, VerificationBadge } from "@/components/badges";
+import { ItemLink, RedactedItem, VerificationBadge } from "@/components/badges";
+import { isRedacted } from "@/api/types";
 import { PageHeader } from "@/components/PageHeader";
 import { fmtRelative } from "@/lib/format";
 import { useProjectCtx } from "./ProjectLayout";
@@ -149,10 +150,10 @@ function SuspectsView() {
             <Table.Tr key={s.link_id}>
               <Table.Td><ItemLink item={{ key: s.source, title: s.source_title }} withTitle /></Table.Td>
               <Table.Td><Text size="sm">{model.link(s.type)?.label ?? s.type}</Text></Table.Td>
-              <Table.Td><ItemLink item={{ key: s.target, title: s.target_title }} withTitle /></Table.Td>
-              <Table.Td><Text size="xs">{s.reason} · {fmtRelative(s.since)}</Text></Table.Td>
+              <Table.Td>{isRedacted(s.target) ? <RedactedItem project={s.target.project} /> : <ItemLink item={{ key: s.target, title: s.target_title ?? "" }} withTitle />}</Table.Td>
+              <Table.Td><Text size="xs">{s.reason ?? "–"} · {fmtRelative(s.since)}</Text></Table.Td>
               <Table.Td w={50}>
-                {can(model.link(s.type)?.confirm_min_role ?? "contributor") && <Tooltip label={tx("Reviewed — still valid")}><ActionIcon color="green" variant="subtle" onClick={() => confirm.mutate(s.link_id)} data-testid={`confirm-suspect-${s.source}-${s.target}`}><IconCheck size={16} /></ActionIcon></Tooltip>}
+                {can(model.link(s.type)?.confirm_min_role ?? "contributor") && <Tooltip label={tx("Reviewed — still valid")}><ActionIcon color="green" variant="subtle" onClick={() => confirm.mutate(s.link_id)} data-testid={`confirm-suspect-${s.source}-${isRedacted(s.target) ? "redacted" : s.target}`}><IconCheck size={16} /></ActionIcon></Tooltip>}
               </Table.Td>
             </Table.Tr>
           ))}

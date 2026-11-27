@@ -93,7 +93,10 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def _domain(request: Request, exc: DomainError) -> JSONResponse:
         message = tr(exc.message, request_locale(request)) or exc.message
-        return JSONResponse(status_code=exc.status_code, content=_body(exc.code, message, exc.details),
+        details = exc.details
+        if details and isinstance(details.get("blocked_by"), list):  # the reasons a transition is blocked
+            details = {**details, "blocked_by": [tr(b, request_locale(request)) or b for b in details["blocked_by"]]}
+        return JSONResponse(status_code=exc.status_code, content=_body(exc.code, message, details),
                             headers=exc.headers or None)
 
     @app.exception_handler(DBAPIError)

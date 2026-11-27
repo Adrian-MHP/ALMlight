@@ -30,7 +30,7 @@ export function ActivityPage() {
                 <Table.Td><Text size="sm">{e.actor}</Text></Table.Td>
                 <Table.Td><Code>{e.action}</Code></Table.Td>
                 <Table.Td><Text size="sm">{e.summary}</Text></Table.Td>
-                <Table.Td><Tooltip label={e.hash}><Text size="xs" className="mono" c="dimmed">{e.hash.slice(0, 8)}</Text></Tooltip></Table.Td>
+                <Table.Td>{e.hash ? <Tooltip label={e.hash}><Text size="xs" className="mono" c="dimmed">{e.hash.slice(0, 8)}</Text></Tooltip> : <Text size="xs" c="dimmed">–</Text>}</Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>

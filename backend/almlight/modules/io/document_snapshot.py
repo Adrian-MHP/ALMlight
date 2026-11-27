@@ -26,6 +26,7 @@ from almlight.modules.baselines.models import Baseline, BaselineItem, BaselineLi
 from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Comment, Item, ItemVersion
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, may_read
 from almlight.modules.projects.models import Project
 from almlight.modules.variants import expressions
 from almlight.modules.variants import service as variants_svc
@@ -361,9 +362,11 @@ def _description(project: Project, type_key: str, v: ItemVersion, locale: str | 
 
 def build_snapshot(
     db: Session, project: Project, root: Item, *, at: datetime | None = None, baseline_id: uuid.UUID | None = None,
-    variant_key: str | None = None, numbering: bool = True, locale: str | None = None,
+    variant_key: str | None = None, numbering: bool = True, locale: str | None = None, viewer: Viewer,
 ) -> DocSnapshot:
-    """``locale`` translates the labels (types, states, fields, links) for display and export."""
+    """``locale`` translates the labels (types, states, fields, links) for display and export. ``viewer`` decides which
+    cross-project link lines are shown: a link to an item in a project the viewer cannot read is left out (no viewer:
+    only the project's own items are named)."""
     structural = project.model.structural_link_types()
     baseline = None
     if baseline_id:
@@ -433,7 +436,7 @@ def build_snapshot(
             other = item(target)
             ov = src.version(target) if other else None
             lt = project.model.link_type(type_key)
-            if other is not None:
+            if other is not None and may_read(db, viewer, other.project_id, project):
                 n.links.append(((i18n.label(project, lt.label, locale) or lt.label) if lt else type_key, other.key,
                                 ov.title if ov else other.title))
         n.links.sort()
@@ -512,13 +515,3 @@ def snapshot_json(snap: DocSnapshot) -> dict[str, Any]:
     return {"project_key": snap.project_key, "mode": snap.mode, "source": snap.source,
             "at": snap.at.isoformat() if snap.at else None, "baseline": snap.baseline, "variant": snap.variant,
             "generated_at": snap.generated_at.isoformat(), "root": node(snap.root)}
-
-
-# Backwards-compatible helpers used by exports.
-
-def live_snapshot(db: Session, project: Project, root: Item) -> DocSnapshot:
-    return build_snapshot(db, project, root)
-
-
-def baseline_snapshot(db: Session, project: Project, root: Item, baseline_id: uuid.UUID) -> DocSnapshot:
-    return build_snapshot(db, project, root, baseline_id=baseline_id)

@@ -76,6 +76,17 @@ def pick(page: Page, label: str) -> None:
     page.get_by_role("option", name=label, exact=True).click()
 
 
+def select_value(page: Page, test_id: str, label: str) -> None:
+    """Make a Mantine Select show `label`; a value that is already chosen (a model default) is left alone, because
+    clicking the chosen option again clears a clearable Select."""
+    field = page.get_by_test_id(test_id)
+    if field.input_value() == label:
+        return
+    field.click()
+    pick(page, label)
+    expect(field).to_have_value(label)
+
+
 def new_item_of_type(page: Page, key: str, type_label: str) -> None:
     page.goto(f"/p/{key}/items")
     page.get_by_test_id("new-item").click()
@@ -154,10 +165,9 @@ def test_21434_ratings_chain_in_the_item_forms(page: Page):
     # damage scenario: four impact categories -> overall impact (highest) -> impact level
     new_item_of_type(page, key, "Damage Scenario")
     page.get_by_test_id("item-title").fill("Liftgate opens while driving")
-    # (the form does not pre-fill the "negligible" default, so the live preview needs all four categories chosen)
+    # (the form pre-fills the model's "negligible" default: clicking the chosen option again would clear the field)
     for field in ("safety", "financial", "operational", "privacy"):
-        page.get_by_test_id(f"field-impact_{field}").click()
-        pick(page, "Negligible")
+        select_value(page, f"field-impact_{field}", "Negligible")
     expect(page.get_by_test_id("field-impact_overall")).to_have_value("0")
     expect(page.get_by_test_id("field-impact_level")).to_have_value("Negligible")
     page.get_by_test_id("field-impact_financial").click()
@@ -181,8 +191,7 @@ def test_21434_ratings_chain_in_the_item_forms(page: Page):
     page.get_by_test_id("item-title").fill("Relay attack on the key")
     for field, option in (("elapsed_time", "Up to one day"), ("expertise", "Layman"), ("knowledge", "Public"),
                           ("window", "Unlimited"), ("equipment", "Standard")):
-        page.get_by_test_id(f"field-{field}").click()
-        pick(page, option)
+        select_value(page, f"field-{field}", option)
     expect(page.get_by_test_id("field-attack_potential")).to_have_value("0")
     expect(page.get_by_test_id("field-attack_feasibility_ap")).to_have_value("High")
     for field, option in (("elapsed_time", "More than six months"), ("expertise", "Multiple experts"),
@@ -220,6 +229,39 @@ def test_21434_ratings_chain_in_the_item_forms(page: Page):
     expect(page.get_by_test_id("matrix-help")).to_be_visible()
     expect(page.get_by_test_id("matrix-cell-severe-low")).to_have_attribute("data-count", "1")
     expect(page.get_by_test_id("matrix-view")).to_be_visible()
+
+
+def test_new_item_form_prefills_model_defaults_so_calculated_fields_show_at_once(page: Page):
+    """The server applies the model's field defaults on create; the form shows them from the start, so the live
+    calculation needs only the categories that differ from the default."""
+    login(page, "admin", ADMIN_PASSWORD)
+    label = {t["key"]: t["label"] for t in page.request.get("/api/v1/templates").json()}["iso21434_cybersecurity"]
+    key = "CD" + uuid.uuid4().hex[:5].upper()
+    create_project_from_template(page, key, label)
+    new_item_of_type(page, key, "Damage Scenario")
+    page.get_by_test_id("item-title").fill("Defaults are visible")
+    # nothing chosen yet: the four categories show "Negligible" and the calculation already has a value
+    for field in ("safety", "financial", "operational", "privacy"):
+        expect(page.get_by_test_id(f"field-impact_{field}")).to_have_value("Negligible")
+    expect(page.get_by_test_id("field-impact_overall")).to_have_value("0")
+    expect(page.get_by_test_id("field-impact_level")).to_have_value("Negligible")
+    # ONE category chosen: overall impact and impact level follow live
+    page.get_by_test_id("field-impact_privacy").click()
+    pick(page, "Major")
+    expect(page.get_by_test_id("field-impact_overall")).to_have_value("2")
+    expect(page.get_by_test_id("field-impact_level")).to_have_value("Major")
+    # switching the type resets to the defaults of the new type (no value of the previous type is carried over)
+    page.get_by_test_id("item-type").click()
+    pick(page, "Attack Path")
+    page.get_by_test_id("item-type").click()
+    pick(page, "Damage Scenario")
+    expect(page.get_by_test_id("field-impact_privacy")).to_have_value("Negligible")
+    page.get_by_test_id("field-impact_safety").click()
+    pick(page, "Severe")
+    shot(page, "78-new-item-defaults")
+    page.get_by_test_id("item-save").click()
+    expect(page.get_by_test_id("item-title-heading")).to_have_text("Defaults are visible")
+    expect(page.get_by_test_id("value-impact_level")).to_have_text("Severe")  # what the form showed is what was stored
 
 
 def test_hazard_form_shows_the_asil_live_and_saves_it(page: Page, safety_project: str):

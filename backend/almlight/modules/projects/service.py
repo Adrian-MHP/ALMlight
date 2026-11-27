@@ -57,7 +57,7 @@ def update_project(db: Session, actor: User, project: Project, *, name: str | No
         if open_role is not None and open_role not in ("viewer", "contributor", "reviewer"):
             raise ValidationFailed("The role for all users must be viewer, contributor or reviewer")
         project.open_role = open_role
-        db.info.pop("role_cache", None)
+        db.flush()  # the listener on flush drops the access caches
         audit.record(db, actor=actor, action="project.open_role", entity_type="project", entity_id=project.id,
                      project_id=project.id, details={"open_role": open_role},
                      summary=(f"Every signed-in user now has the role {open_role} in {project.key}" if open_role
@@ -123,8 +123,7 @@ def set_member(db: Session, actor: User, project: Project, user: User, role: str
         member.role = role
     if hours_per_day is not None:
         member.hours_per_day = round(hours_per_day, 2)
-    db.flush()
-    db.info.pop("role_cache", None)
+    db.flush()  # the listener on flush drops the access caches
     hours = f", {member.hours_per_day:g} h/day" if hours_per_day is not None else ""
     audit.record(db, actor=actor, action="member.set", entity_type="project", entity_id=project.id,
                  project_id=project.id, summary=f"{user.username} is now {role} in {project.key}{hours}")
@@ -138,7 +137,7 @@ def remove_member(db: Session, actor: User, project: Project, user_id: uuid.UUID
     if member.role == "manager":
         _ensure_other_manager(db, project, user_id)
     db.delete(member)
-    db.info.pop("role_cache", None)
+    db.flush()  # the listener on flush drops the access caches, after the row is gone
     user = db.get(User, user_id)
     audit.record(db, actor=actor, action="member.removed", entity_type="project", entity_id=project.id,
                  project_id=project.id, summary=f"Removed {user.username if user else user_id} from {project.key}")

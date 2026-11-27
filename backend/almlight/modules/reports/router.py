@@ -85,14 +85,14 @@ def report_data(project_key: str, report_id: uuid.UUID, user: User = Depends(cur
                 db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     report = service.get_report(db, project, user, report_id)
-    return {raw["id"]: service.evaluate(db, project, Widget.model_validate(raw)) for raw in report.widgets}
+    return {raw["id"]: service.evaluate(db, project, Widget.model_validate(raw), viewer=user) for raw in report.widgets}
 
 
 @router.post("/reports/preview-widget", summary="Evaluate a widget definition (report editor preview)")
 def preview_widget(project_key: str, widget: Widget, user: User = Depends(current_user),
                    db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
-    return service.evaluate(db, project, widget)
+    return service.evaluate(db, project, widget, viewer=user)
 
 
 @router.get("/reports/{report_id}/export.xlsx")
@@ -101,7 +101,7 @@ def export_report(project_key: str, report_id: uuid.UUID, user: User = Depends(c
     project = get_project(db, project_key, user)
     report = service.get_report(db, project, user, report_id)
     safe = "".join(ch if ch.isalnum() else "-" for ch in report.title)[:40]
-    return Response(service.export_xlsx(db, project, report),
+    return Response(service.export_xlsx(db, project, report, viewer=user),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{project.key}-{safe}-{date.today()}.xlsx"'})
 

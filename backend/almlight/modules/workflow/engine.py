@@ -26,7 +26,15 @@ from almlight.modules.items.lifecycle import state_def
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links import service as links
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import has_role, project_role
+from almlight.modules.projects.access import (
+    Viewer,
+    has_role,
+    may_read,
+    project_keys,
+    project_role,
+    redacted_label,
+    redacted_name,
+)
 from almlight.modules.projects.metamodel import ROLE_RANK, TransitionDef, WorkflowDef
 from almlight.modules.projects.models import Project
 from almlight.modules.verification.models import TestRecord
@@ -69,12 +77,14 @@ def _affected(db: Session, project: Project, item: Item) -> list[tuple[Link, Ite
     return [(link, it) for link, it in rows]
 
 
-def _guard_failures(db: Session, project: Project, item: Item, guard: str) -> list[str]:
+def _guard_failures(db: Session, project: Project, item: Item, guard: str, *, viewer: Viewer) -> list[str]:
     if guard == "has_affected_items":
         return [] if _affected(db, project, item) else ["List at least one affected item"]
     if guard == "affected_items_revised":
         problems = []
         for link, it in _affected(db, project, item):
+            if it.project_id != project.id:
+                continue  # not released by this order: it is released in its own project (_release_affected)
             action = link.attributes.get("action", "revise")
             if action == "revise":
                 if _head_change_order(db, it) != item.id:
@@ -89,7 +99,10 @@ def _guard_failures(db: Session, project: Project, item: Item, guard: str) -> li
         for child in db.execute(select(Item).where(Item.id.in_(ids))).scalars():
             s = state_def(project, child)
             if s is not None and not (s.released or s.category == "obsolete"):
-                problems.append(f"{child.key} is '{s.label}'")
+                if may_read(db, viewer, child.project_id, project):
+                    problems.append(f"{child.key} is in state '{s.label}', not released")
+                else:  # the state of an item the viewer cannot read is not theirs to learn
+                    problems.append(f"{redacted_label(db, child.project_id)} is not released")
         return problems
     if guard == "all_records_executed":
         results = db.execute(select(TestRecord.result).where(TestRecord.run_id == item.id)).scalars().all()
@@ -104,8 +117,8 @@ def _checkout_blockers(db: Session, project: Project, item: Item, t: TransitionD
     """Checked-out files keep an item (and the items a change order releases) from being frozen."""
     target = _workflow(project, item).state(t.to)
     items = [item] if target and target.frozen else []
-    if "release_affected_items" in t.effects:
-        items += [it for _, it in _affected(db, project, item)]
+    if "release_affected_items" in t.effects:  # only this project's items are released (see _release_affected)
+        items += [it for _, it in _affected(db, project, item) if it.project_id == project.id]
     if not items:
         return []
     from almlight.modules.files.service import release_blockers
@@ -135,7 +148,7 @@ def available_transitions(db: Session, project: Project, item: Item, user: User)
         if not allowed:
             blocked.append(f"Needs role '{t.min_role}'")
         for g in t.guards:
-            blocked += _guard_failures(db, project, item, g)
+            blocked += _guard_failures(db, project, item, g, viewer=user)
         blocked += _checkout_blockers(db, project, item, t)
         target = wf.state(t.to)
         options.append(
@@ -181,7 +194,7 @@ def execute_transition(
         raise Forbidden(f"Transition '{t.label}' needs the '{t.min_role}' role")
     if t.comment_required and not (comment or "").strip():
         raise ValidationFailed(f"Transition '{t.label}' requires a comment")
-    failures = [f for g in t.guards for f in _guard_failures(db, project, item, g)]
+    failures = [f for g in t.guards for f in _guard_failures(db, project, item, g, viewer=actor)]
     failures += _checkout_blockers(db, project, item, t)
     if failures:
         raise Conflict(f"'{t.label}' is blocked", {"blocked_by": failures})
@@ -224,8 +237,21 @@ def execute_transition(
     existing = pending_request(db, item)
     if existing:
         _cancel(db, project, actor, existing, f"superseded by '{t.label}'")
-    _apply(db, project, actor, item, t, via="transition", comment=comment, signed=t.signature)
-    return {"status": "done", "state": item.state}
+    left = _apply(db, project, actor, item, t, via="transition", comment=comment, signed=t.signature)
+    return _with_left({"status": "done", "state": item.state}, db, project, actor, left)
+
+
+FOREIGN_REASON = "Release it in its own project"
+
+
+def _with_left(result: dict[str, Any], db: Session, project: Project, viewer: Viewer, left: list[Item]
+               ) -> dict[str, Any]:
+    """The response of a transition names the items a change order left to their own projects (not blocking it)."""
+    if left:
+        result["left_to_their_projects"] = [
+            {"item": redacted_name(db, viewer, x, project), "project": project_keys(db, [x.project_id])[x.project_id],
+             "reason": FOREIGN_REASON} for x in left]
+    return result
 
 
 def _apply(
@@ -239,7 +265,8 @@ def _apply(
     comment: str | None,
     signed: bool,
     request: ApprovalRequest | None = None,
-) -> None:
+) -> list[Item]:
+    """Move ``item`` through ``t``; returns the items its effects left to their own projects."""
     wf = _workflow(project, item)
     old = item.state
     item.state = t.to
@@ -260,13 +287,24 @@ def _apply(
                  related_ids=[item.id])
     emit(db, "item.transitioned", project.id, {"project": project.key, "item": item.key, "from": old,
                                                "to": t.to, "transition": t.key, "version": item.version_label})
+    left: list[Item] = []
     for effect in t.effects:
         if effect == "release_affected_items":
-            _release_affected(db, project, actor, item)
+            left = _release_affected(db, project, actor, item)
+    return left
 
 
-def _release_affected(db: Session, project: Project, actor: User | None, change_order: Item) -> None:
+def _release_affected(db: Session, project: Project, actor: User | None, change_order: Item) -> list[Item]:
+    """Release or obsolete the affected items of *this* project, in this project's workflow.
+
+    A change order never moves an item of another project: its states, roles and approvals are that project's, and
+    the order's project may only have read access there. Such items stay untouched; they are returned (and audited) as
+    "release in its own project", and do not block the order."""
+    left: list[Item] = []
     for link, it in _affected(db, project, change_order):
+        if it.project_id != project.id:
+            left.append(it)
+            continue
         action = link.attributes.get("action", "revise")
         wf = project.model.workflow_for(it.type_key)
         if wf is None:
@@ -298,6 +336,15 @@ def _release_affected(db: Session, project: Project, actor: User | None, change_
                      related_ids=[it.id, change_order.id])
         emit(db, "item.transitioned", project.id, {"project": project.key, "item": it.key, "from": old,
                                                    "to": target.key, "via": change_order.key})
+    if left:
+        keys = project_keys(db, {x.project_id for x in left})
+        audit.record(db, actor=actor, action="item.release_left", entity_type="item", entity_id=change_order.id,
+                     project_id=project.id,
+                     summary=f"{change_order.key} left {len(left)} item(s) of other projects untouched: "
+                             f"release them in their own project",
+                     details={"items": [{"key": x.key, "project": keys[x.project_id]} for x in left]},
+                     related_ids=[change_order.id, *[x.id for x in left]])
+    return left
 
 
 def _cancel(db: Session, project: Project, actor: User | None, req: ApprovalRequest, reason: str) -> None:
@@ -383,13 +430,13 @@ def vote(
         select(ApprovalVote).where(ApprovalVote.request_id == req.id, ApprovalVote.decision == "approve")
     ).scalars().all()
     if len(approvals) >= req.required_count:
-        failures = [f for g in t.guards for f in _guard_failures(db, project, item, g)]
+        failures = [f for g in t.guards for f in _guard_failures(db, project, item, g, viewer=actor)]
         failures += _checkout_blockers(db, project, item, t)
         if failures:
             raise Conflict(f"'{t.label}' is blocked", {"blocked_by": failures})
         req.status = "approved"
         req.resolved_at = utcnow()
-        _apply(db, project, actor, item, t, via="approval", comment=comment, signed=req.signature_required,
-               request=req)
-        return {"status": "approved", "state": item.state}
+        left = _apply(db, project, actor, item, t, via="approval", comment=comment, signed=req.signature_required,
+                      request=req)
+        return _with_left({"status": "approved", "state": item.state}, db, project, actor, left)
     return {"status": "pending", "approvals": len(approvals), "required": req.required_count}

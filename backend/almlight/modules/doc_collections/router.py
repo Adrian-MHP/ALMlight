@@ -115,5 +115,5 @@ def export_collection(project_key: str, collection_id: uuid.UUID, format: str = 
     project = get_project(db, project_key, user)
     c = service.get_collection(db, project, collection_id)
     safe = "".join(ch if ch.isalnum() else "-" for ch in c.name)[:40]
-    return Response(service.export_zip(db, project, c, format, locale), media_type="application/zip",
+    return Response(service.export_zip(db, project, c, format, locale, viewer=user), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{project.key}-{safe}-{date.today()}.zip"'})

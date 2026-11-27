@@ -11,14 +11,15 @@ from sqlalchemy.orm import Session
 from almlight.core.db import get_db
 from almlight.core.deps import current_user
 from almlight.core.errors import ValidationFailed
-from almlight.core.schemas import Ok, UserDirectory
+from almlight.core.schemas import Ok, RedactedRef, UserDirectory
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
 from almlight.modules.items.schemas import ItemOut, items_out
 from almlight.modules.links import service
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import get_project
+from almlight.modules.projects.access import get_project, may_read, redacted_ref
+from almlight.modules.projects.models import Project
 
 router = APIRouter(prefix="/projects/{project_key}", tags=["traceability"])
 
@@ -57,7 +58,8 @@ class LinkOut(BaseModel):
     applicability: str | None
     suspect: bool
     suspect_reason: str | None
-    other: ItemOut
+    other: ItemOut | RedactedRef = Field(description="The item at the other end; for an item in a project you cannot "
+                                                    "read only {project, redacted: true}")
 
 
 def _resolve_target(db: Session, project, ref: str, user: User) -> Item:
@@ -69,15 +71,23 @@ def _resolve_target(db: Session, project, ref: str, user: User) -> Item:
 
 
 def _link_out(db: Session, project, views: list[service.LinkView], users: UserDirectory) -> list[LinkOut]:
-    from almlight.modules.projects.models import Project
-
     out = []
     projects: dict[uuid.UUID, Project] = {project.id: project}
     for v in views:
         lt = project.model.link_type(v.link.type_key)
+        label = (lt.label if v.direction == "outgoing" else lt.reverse_label) if lt else v.link.type_key
+        if v.other is None:
+            # The other end is in a project the caller cannot read. The link stays (counts, suspect logic); the
+            # reason names the changed item, and an incoming link belongs to the other project: both are withheld.
+            incoming = v.direction == "incoming"
+            out.append(LinkOut(id=v.link.id, type=v.link.type_key, label=label, direction=v.direction,
+                               position=None if incoming else v.link.position,
+                               attributes={} if incoming else v.link.attributes,
+                               applicability=None if incoming else v.link.applicability, suspect=v.link.suspect,
+                               suspect_reason=None, other=RedactedRef(**redacted_ref(db, v.hidden_project))))
+            continue
         other_project = projects.get(v.other.project_id) or db.get(Project, v.other.project_id)
         projects[other_project.id] = other_project
-        label = (lt.label if v.direction == "outgoing" else lt.reverse_label) if lt else v.link.type_key
         out.append(LinkOut(id=v.link.id, type=v.link.type_key, label=label, direction=v.direction,
                            position=v.link.position, attributes=v.link.attributes,
                            applicability=v.link.applicability, suspect=v.link.suspect,
@@ -91,7 +101,7 @@ def item_links(project_key: str, item_key: str, user: User = Depends(current_use
                db: Session = Depends(get_db)) -> list[LinkOut]:
     project = get_project(db, project_key, user)
     item = items_svc.get_item(db, project, item_key)
-    return _link_out(db, project, service.links_of(db, item), UserDirectory(db))
+    return _link_out(db, project, service.links_of(db, item, viewer=user), UserDirectory(db))
 
 
 @router.post("/links", status_code=201)
@@ -170,17 +180,23 @@ def impact(project_key: str, item_key: str, depth: int = Query(default=8, ge=1, 
     """Impact analysis: what depends on this item (transitively) and where it is used."""
     project = get_project(db, project_key, user)
     item = items_svc.get_item(db, project, item_key)
-    rows = service.impact_analysis(db, project, item, depth)
+    rows = service.impact_analysis(db, project, item, depth, viewer=user)
     users = UserDirectory(db)
     out = []
+    by_type: dict[str, int] = {}
+    redacted = 0
     for r in rows:
-        out.append({"item": items_out(project, [r["item"]], users)[0].model_dump(mode="json"),
+        if r["item"] is None:  # in a project the caller cannot read: counted, not described
+            out.append({"item": redacted_ref(db, r["hidden_project"]), "depth": r["depth"], "via": r["via"],
+                        "via_item": None, "relation": r["relation"]})
+            redacted += 1
+            continue
+        owner = project if r["item"].project_id == project.id else db.get(Project, r["item"].project_id)
+        out.append({"item": items_out(owner, [r["item"]], users)[0].model_dump(mode="json"),
                     "depth": r["depth"], "via": r["via"], "via_item": r["via_item_key"],
                     "relation": r["relation"]})
-    by_type: dict[str, int] = {}
-    for r in rows:
         by_type[r["item"].type_key] = by_type.get(r["item"].type_key, 0) + 1
-    return {"root": item.key, "count": len(out), "by_type": by_type, "impacted": out}
+    return {"root": item.key, "count": len(out), "by_type": by_type, "redacted": redacted, "impacted": out}
 
 
 @router.get("/suspects")
@@ -190,16 +206,21 @@ def suspects(project_key: str, user: User = Depends(current_user), db: Session =
     src = Item.__table__.alias("src")
     tgt = Item.__table__.alias("tgt")
     rows = db.execute(
-        select(Link, src.c.key, src.c.title, tgt.c.key, tgt.c.title)
+        select(Link, src.c.key, src.c.title, src.c.project_id, tgt.c.key, tgt.c.title, tgt.c.project_id)
         .join(src, src.c.id == Link.source_id).join(tgt, tgt.c.id == Link.target_id)
         .where(Link.project_id == project.id, Link.suspect.is_(True), Link.deleted_at.is_(None),
                src.c.deleted_at.is_(None))
         .order_by(Link.suspect_since.desc())
     ).all()
-    return [{"link_id": str(link.id), "type": link.type_key, "source": sk, "source_title": st, "target": tk,
-             "target_title": tt, "reason": link.suspect_reason,
-             "since": link.suspect_since.isoformat() if link.suspect_since else None}
-            for link, sk, st, tk, tt in rows]
+    out = []
+    for link, sk, st, _sp, tk, tt, tp in rows:
+        entry = {"link_id": str(link.id), "type": link.type_key, "source": sk, "source_title": st, "target": tk,
+                 "target_title": tt, "reason": link.suspect_reason,
+                 "since": link.suspect_since.isoformat() if link.suspect_since else None}
+        if not may_read(db, user, tp, project):  # the target is in a project the caller cannot read
+            entry.update(target=redacted_ref(db, tp), target_title=None, reason=None)
+        out.append(entry)
+    return out
 
 
 @router.get("/trace-matrix")

@@ -24,7 +24,7 @@ from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import has_role
+from almlight.modules.projects.access import Viewer, has_role
 from almlight.modules.projects.models import Project
 from almlight.modules.reports import kpis
 from almlight.modules.reports.models import Report
@@ -174,14 +174,14 @@ class _Labels:
 # --- evaluation ------------------------------------------------------------------------------------
 
 
-def evaluate(db: Session, project: Project, w: Widget) -> dict[str, Any]:
+def evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> dict[str, Any]:
     try:
-        return {"ok": True, **_evaluate(db, project, w)}
+        return {"ok": True, **_evaluate(db, project, w, viewer=viewer)}
     except DomainError as exc:
         return {"ok": False, "error": exc.message}
 
 
-def _evaluate(db: Session, project: Project, w: Widget) -> dict[str, Any]:
+def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> dict[str, Any]:
     if w.type == "markdown":
         return {"text": w.text}
     if w.type == "kpi":
@@ -254,7 +254,7 @@ def _evaluate(db: Session, project: Project, w: Widget) -> dict[str, Any]:
         if not type_key:
             raise ValidationFailed("No requirement type to compute coverage for")
         items_svc.item_type(project, type_key)
-        cov = verification.coverage(db, project, type_key, w.variant)
+        cov = verification.coverage(db, project, type_key, w.variant, viewer=viewer)
         gaps = [r for r in cov["rows"] if r["verification"] != "passed"][:20]
         return {**{k: v for k, v in cov.items() if k != "rows"}, "label": project.model.item_type(type_key).label,
                 "gaps": gaps}
@@ -263,7 +263,7 @@ def _evaluate(db: Session, project: Project, w: Widget) -> dict[str, Any]:
             raise ValidationFailed("Choose row and column types for the matrix")
         return _matrix(db, project, w.rows, w.cols)
     if w.type == "maturity":
-        rows = verification.maturity(db, project, None, w.variant)
+        rows = verification.maturity(db, project, None, w.variant, viewer=viewer)
         summary = {k: sum(1 for r in rows if r[k] == "done") for k in ("specified", "realised", "verified",
                                                                          "validated")}
         return {"total": len(rows), "done": summary, "rows": rows[:100]}
@@ -363,7 +363,7 @@ def _matrix(db: Session, project: Project, rows_type: str, cols_type: str) -> di
 # --- export ------------------------------------------------------------------------------------------
 
 
-def export_xlsx(db: Session, project: Project, report: Report) -> bytes:
+def export_xlsx(db: Session, project: Project, report: Report, *, viewer: Viewer) -> bytes:
     wb = Workbook()
     summary = wb.active
     summary.title = "Report"
@@ -373,7 +373,7 @@ def export_xlsx(db: Session, project: Project, report: Report) -> bytes:
     used_titles: set[str] = {"Report"}
     for raw in report.widgets:
         w = Widget.model_validate(raw)
-        data = evaluate(db, project, w)
+        data = evaluate(db, project, w, viewer=viewer)
         title = (w.title or w.type)[:28]
         name, n = title, 2
         while name in used_titles:

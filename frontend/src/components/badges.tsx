@@ -85,3 +85,12 @@ export function SuspectBadge({ reason }: { reason?: string | null }) {
     </Tooltip>
   );
 }
+
+/** The other end of a cross-project link in a project the user cannot read: the project is named, nothing else is known. */
+export function RedactedItem({ project }: { project: string }) {
+  return (
+    <Tooltip label={tx("You have no access to project {project}; the link exists, its item is not shown.", { project })}>
+      <Text size="sm" c="dimmed" fs="italic" data-testid="redacted-item">{tx("An item in project {project}", { project })}</Text>
+    </Tooltip>
+  );
+}

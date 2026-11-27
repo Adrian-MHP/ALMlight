@@ -28,6 +28,7 @@ from almlight.modules.items import query as item_query
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import ensure_editable
 from almlight.modules.items.models import Item
+from almlight.modules.projects.access import SYSTEM_READER
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import service
 from almlight.modules.verification.models import TestRecord
@@ -149,7 +150,8 @@ def _from_document(db: Session, project: Project, run: Item | None, src: Selecti
         raise ValidationFailed(f"{doc.key} is not a document or structure root")
     baseline = baselines_svc.get_baseline(db, project, src.baseline) if src.baseline else None
     snap = document_snapshot.build_snapshot(db, project, doc, baseline_id=baseline.id if baseline else None,
-                                            variant_key=_variant_key(db, project, run, src), numbering=False)
+                                            variant_key=_variant_key(db, project, run, src), numbering=False,
+                                            viewer=SYSTEM_READER)  # only the keys of the test cases are read
     order: list[Any] = []
     seen: set[Any] = set()
     for n in snap.walk():  # depth first = document order; an item reused twice appears once, at its first place
@@ -166,7 +168,8 @@ def _from_document(db: Session, project: Project, run: Item | None, src: Selecti
         BaselineItem.baseline_id == baseline.id, BaselineItem.item_id.in_(order))).scalars()} if baseline else {}
     start = db.execute(select(func.max(TestRecord.position)).where(TestRecord.run_id == run.id)).scalar() \
         if run is not None else None
-    for n, iid in enumerate(order, start=(start or 0) + 1):
+    n = start or 0  # positions count the items kept only: a gap would tell how many were dropped, and where
+    for iid in order:
         item = items.get(iid)
         if item is None:
             continue
@@ -174,8 +177,10 @@ def _from_document(db: Session, project: Project, run: Item | None, src: Selecti
             bi = entries.get(iid)
             if bi is None:
                 continue
+            n += 1
             out.candidates.append(Candidate(item, bi.version_no, bi.revision, bi.iteration, n, bi.state))
         else:
+            n += 1
             out.candidates.append(Candidate(item, item.version_no, item.revision, item.iteration, n, item.state))
     return out
 

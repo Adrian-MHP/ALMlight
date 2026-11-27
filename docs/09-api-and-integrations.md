@@ -663,3 +663,39 @@ generic item import keeps 50 MB, attachments `ALMLIGHT_MAX_UPLOAD_MB`); 5000 row
 when it has more than 200 parts, unpacks to more than 200 MB or compresses better than 200 to 1; a sheet counts as
 finished after 1000 empty rows (a small file can declare a million rows), and workbooks are read as cached values, so a
 formula in a cell is never evaluated. Uploads are not rate limited (only the sign-in is).
+
+## 9.17 Cross-project links and access
+
+Decision record: [ADR-0041](adr/0041-cross-project-links-are-redacted-for-readers-without-access.md).
+
+A link may lead into another project (`POST /projects/{k}/links` with `target: "PLAT:SE-4"`, viewer role needed there).
+**Whoever reads the link must be able to read the project at its other end**, otherwise that end is *redacted*
+([4.4](04-domain-model.md#44-links-and-traceability)): a structured answer carries `{"project": "PLAT", "redacted":
+true}` where the item would be; a flat list of keys leaves the link out. Users who can read both projects (member,
+system administrator, or the other project is open to every signed-in user, `open_role`) see everything as before.
+The check is one per-request set of readable projects (`readable_project_ids`), computed with the rules of
+`get_project`; a missing user, a disabled user and a stale cache read nothing: the set is dropped whenever a membership, a project (`open_role`) or a user is flushed, so a change is seen at once, also within the same transaction. Every service function that returns the far end of a link takes the reader as a *required keyword argument* (`viewer=`), a person or the internal `SYSTEM_READER` for work nobody is shown (CI auto-close, the keys of a test-run selection from a document); a caller that forgets it fails with a `TypeError` instead of showing or hiding the wrong thing.
+
+| Endpoint | A far end the reader cannot read |
+|---|---|
+| `GET /items/{key}/links` | `other` is `{project, redacted}`; direction, type, label and `suspect` stay; an incoming link belongs to the other project, so its `attributes`, `applicability`, `position` are empty, and `suspect_reason` (it names the changed item) is `null` |
+| `GET /items/{key}/impact` | the entry is `{"item": {project, redacted}, depth, via, via_item: null}`, counted in `count` and in `redacted`, not in `by_type` |
+| `GET /suspects` | `target` is `{project, redacted}`, `target_title` and `reason` are `null` |
+| `GET /items/{key}/verification`, `/coverage`, `/maturity`, run summary, run exports, report widgets `coverage` / `maturity` | a verifying test case of that project is `{project, redacted, suspect, status}` (`status` is `not_run`, `retest` for a suspect link — never a result); counts (`verified_by`, `requirements`) include it. A test case you *can* read counts with the results of its own project's runs (the variant of this project is not applied to the runs of another project: variant keys are per project) |
+| `GET /items/{key}/tree` | a child of that project is `{project, redacted, children: [], link}` (position, quantity, applicability of the link stay); nothing below it is followed |
+| `GET /items/{key}/bom`, `bom.csv`, `bom.xlsx` | the line is `{level, project, redacted, quantity, unit, find_number, total_quantity}` without key, title, state or part data; it is not in `leaf_totals` |
+| `GET /baselines/{id}/compare` | the end of a changed link is `{project, redacted}` instead of a key |
+| `GET /items/{key}/history`, `GET /audit`, `GET /items/{key}/document-history`, assistant tool `history` | an entry that names an item of that project is `{id, ts, action, summary: "Change involving project X, which you cannot read", details: {}, actor: null, entity_type: null, entity_id: null, hash: null, redacted: true, project}` |
+| `GET /plans`, `/plans/{release}`, `/timeline` | work of that project planned into a release is not counted or listed; the `parent` plan in that project is `null` |
+| Document view / compare, `export.docx`, `export.pdf`, collections ZIP | the link lines of a node (`label: key title`) leave the link out |
+| `export.csv` / `.xlsx`, `test-cases/export.csv` / `.xlsx` / `.json` | the key is left out of the link column; a target you *can* read in another project is written `PROJ:KEY`, and the generic import and the test-case import resolve `PROJ:KEY` by the rule of `POST /links` (a project you cannot read: "not found"; a bare key never means another project's item) |
+| `GET /projects/{k}/connectors/medini/hara.xlsx`, `fmea.xlsx` | a goal or action of that project is the marker `PROJ:(hidden)` (goal ID cell / inside the action cell) without key, title, safe state or FTTI. The import skips the marker: no goal is created, no link or text changes, and the result warns "N item(s) marked (hidden) were skipped", so exporting, editing and re-importing leaves the hidden goals and their links as they are |
+| `GET /items/{key}/reqif`, `/reqif` | items of that project inside the exported structure are not exported, nor is anything below them (the walk stops at the hidden node, as in `/tree`) |
+| Transition guards (`blocked_by`), approval votes | a contained item of that project is named "an item in project X is not released" without state; the reasons are translated. A change order does not move, and its guards do not check, items of another project: the response lists them as `left_to_their_projects` ("Release it in its own project"), the audit as `item.release_left` ([7](07-configuration-guide.md)) |
+| Live channel (`change` events), notifications | any audit entry that names an item of another project (a link, a change order, …) reads "A link to another project changed" / "A change involving another project" and carries no id of the other end; a notification does the same for a person who cannot read that project, and is not sent at all to a person who cannot read the entry's own project (an owner of an item that a change order of another project touched). Both texts have a German translation |
+| Assistant tools (`get_item`, `impact`, `coverage`, `bom`, `plans`, `documents`, `history`) | run with the role of the person: the same redaction, the far end named "an item in project X" (one wording everywhere; a BOM line keeps `project` and `redacted`) |
+
+Unaffected because they read the project's own items only: the functional views (chains, evidence, shelf — a link from or
+to another project never shows), rating matrices, the trace matrix, report matrices, KPIs (counts), search, diagrams,
+variants, the project archive. Webhook payloads of the project's integrations still carry the keys of both link ends;
+they go to endpoints a project manager configured, not to a reader of the API.

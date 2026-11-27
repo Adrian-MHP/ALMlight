@@ -85,4 +85,4 @@ def compare(project_key: str, baseline_id: uuid.UUID, to: uuid.UUID | None = Non
     project = get_project(db, project_key, user)
     a = service.get_baseline(db, project, baseline_id)
     b = service.get_baseline(db, project, to) if to else None
-    return service.compare(db, project, a, b)
+    return service.compare(db, project, a, b, viewer=user)

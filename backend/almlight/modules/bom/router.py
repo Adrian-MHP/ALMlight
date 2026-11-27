@@ -22,7 +22,7 @@ from almlight.modules.io.xlsx_safe import escape_cell, escape_formula
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import get_project, project_role
+from almlight.modules.projects.access import Viewer, get_project, may_read, project_role, redacted_ref
 from almlight.modules.projects.models import Project
 
 router = APIRouter(prefix="/projects/{project_key}", tags=["product structure"])
@@ -43,7 +43,10 @@ def _effective(attrs: dict[str, Any], on: date | None) -> bool:
     return True
 
 
-def bom_rows(db: Session, project: Project, root: Item, effective: date | None = None) -> list[dict[str, Any]]:
+def bom_rows(db: Session, project: Project, root: Item, effective: date | None = None, *,
+             viewer: Viewer) -> list[dict[str, Any]]:
+    """The multi-level BOM below ``root``. A line whose item lies in a project ``viewer`` cannot read stays as a line
+    (level, quantities of the parent's own link) but is only {project, redacted}; nothing below it is followed."""
     structural = project.model.structural_link_types()
     rows: list[dict[str, Any]] = []
     projects: dict[uuid.UUID, Project] = {project.id: project}
@@ -67,6 +70,11 @@ def bom_rows(db: Session, project: Project, root: Item, effective: date | None =
                 continue
             q = attrs.get("quantity")
             q = float(q) if isinstance(q, (int, float)) and not isinstance(q, bool) else 1.0
+            if not may_read(db, viewer, child.project_id, project):
+                rows.append({"level": level, **redacted_ref(db, child.project_id), "quantity": attrs.get("quantity"),
+                             "unit": attrs.get("unit"), "find_number": attrs.get("find_number"),
+                             "total_quantity": round(qty * q, 6), "link_id": str(link.id), "has_children": False})
+                continue
             p = proj(child.project_id)
             wf = p.model.workflow_for(child.type_key)
             st = wf.state(child.state) if wf else None
@@ -105,10 +113,10 @@ def bom(project_key: str, item_key: str, effective: str | None = None, user: Use
         db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     root = items_svc.get_item(db, project, item_key)
-    rows = bom_rows(db, project, root, _parse_date(effective))
+    rows = bom_rows(db, project, root, _parse_date(effective), viewer=user)
     totals: dict[str, float] = {}
     for r in rows:
-        if not r["has_children"]:
+        if not r["has_children"] and not r.get("redacted"):
             totals[r["key"]] = totals.get(r["key"], 0) + r["total_quantity"]
     return {"root": {"key": root.key, "title": root.title, "version": root.version_label}, "effective": effective,
             "rows": rows, "leaf_totals": [{"key": k, "total_quantity": v} for k, v in sorted(totals.items())]}
@@ -121,7 +129,7 @@ def bom_export(project_key: str, item_key: str, fmt: str, effective: str | None 
         raise ValidationFailed("format must be csv or xlsx")
     project = get_project(db, project_key, user)
     root = items_svc.get_item(db, project, item_key)
-    rows = bom_rows(db, project, root, _parse_date(effective))
+    rows = bom_rows(db, project, root, _parse_date(effective), viewer=user)
     header = ["level", "find_number", "key", "title", "type_label", "version", "state", "quantity", "unit",
               "total_quantity", "part_number", "supplier", "effective_from", "effective_to", "project", "path"]
     escape = escape_formula if fmt == "csv" else escape_cell  # only an Excel cell has a length limit

@@ -34,6 +34,7 @@ from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, has_role, may_read, project_keys
 from almlight.modules.projects.models import Project
 
 BASE_COLUMNS = ["key", "type", "title", "state", "version", "owner", "description", "applicability", "parent"]
@@ -56,7 +57,7 @@ def steps_text(steps: list[Any]) -> str:
 
 
 def _rows_for_export(db: Session, project: Project, types: list[str] | None, query: Any = None, *,
-                     excel: bool = False) -> tuple[list[str], list[list[Any]]]:
+                     excel: bool = False, viewer: Viewer) -> tuple[list[str], list[list[Any]]]:
     model = project.model
     if query is not None:  # the item list's filter (search, states, traceability gap, release)
         from almlight.modules.items.service import query_items
@@ -77,26 +78,32 @@ def _rows_for_export(db: Session, project: Project, types: list[str] | None, que
                 fields.setdefault(f.key, f.type)
     link_keys = [lt.key for lt in model.link_types if not lt.structural]
     header = BASE_COLUMNS + list(fields) + link_keys
-    rows = item_rows(db, project, items, fields, link_keys)
+    rows = item_rows(db, project, items, fields, link_keys, viewer=viewer)
     escape = xlsx_safe.escape_cell if excel else xlsx_safe.escape_formula  # only an Excel cell has a length limit
     return header, [[escape(c) for c in row] for row in rows]
 
 
-def item_rows(db: Session, project: Project, items: list[Item], fields: dict[str, str], link_keys: list[str]
-              ) -> list[list[Any]]:
+def item_rows(db: Session, project: Project, items: list[Item], fields: dict[str, str], link_keys: list[str],
+              *, viewer: Viewer) -> list[list[Any]]:
     """One row per item: the base columns, one cell per field (``fields``: key -> field type) and one per link type.
-    Values are as stored (not escaped)."""
+    Values are as stored (not escaped). A link to an item in a project ``viewer`` cannot read is left out of its cell:
+    a cell holds keys only and has no room for a marker (docs/04)."""
     structural = project.model.structural_link_types()
     ids = [i.id for i in items]
     outgoing: dict[Any, dict[str, list[str]]] = {i: {} for i in ids}
     parents: dict[Any, str] = {}
     users = {u.id: u.username for u in db.execute(select(User)).scalars()}
     if ids:
-        for link, target_key in db.execute(
-            select(Link, Item.key).join(Item, Item.id == Link.target_id)
+        for link, target_key, target_project in db.execute(
+            select(Link, Item.key, Item.project_id).join(Item, Item.id == Link.target_id)
             .where(Link.source_id.in_(ids), Link.deleted_at.is_(None))
         ).all():
-            outgoing[link.source_id].setdefault(link.type_key, []).append(target_key)
+            if not may_read(db, viewer, target_project, project):
+                continue
+            # a target in another project is written PROJ:KEY, as in POST /links, so that importing it again finds it
+            home = target_project == project.id
+            ref = target_key if home else f"{project_keys(db, [target_project])[target_project]}:{target_key}"
+            outgoing[link.source_id].setdefault(link.type_key, []).append(ref)
         for link, source_key in db.execute(
             select(Link, Item.key).join(Item, Item.id == Link.source_id)
             .where(Link.target_id.in_(ids), Link.type_key.in_(structural), Link.deleted_at.is_(None),
@@ -124,8 +131,9 @@ def item_rows(db: Session, project: Project, items: list[Item], fields: dict[str
     return out
 
 
-def export_csv(db: Session, project: Project, types: list[str] | None = None, query: Any = None) -> bytes:
-    header, rows = _rows_for_export(db, project, types, query)
+def export_csv(db: Session, project: Project, types: list[str] | None = None, query: Any = None,
+               *, viewer: Viewer) -> bytes:
+    header, rows = _rows_for_export(db, project, types, query, viewer=viewer)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(header)
@@ -133,8 +141,9 @@ def export_csv(db: Session, project: Project, types: list[str] | None = None, qu
     return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM so Excel detects UTF-8
 
 
-def export_xlsx(db: Session, project: Project, types: list[str] | None = None, query: Any = None) -> bytes:
-    header, rows = _rows_for_export(db, project, types, query, excel=True)
+def export_xlsx(db: Session, project: Project, types: list[str] | None = None, query: Any = None,
+                *, viewer: Viewer) -> bytes:
+    header, rows = _rows_for_export(db, project, types, query, excel=True, viewer=viewer)
     wb = Workbook()
     ws = wb.active
     ws.title = "Items"
@@ -352,6 +361,18 @@ def import_rows(
                 select(Item).where(Item.project_id == project.id, Item.key == ref, Item.deleted_at.is_(None))
             ).scalar_one_or_none()
 
+        def resolve_target(ref: str) -> Item | None:
+            """A link target: a key of this project, or PROJ:KEY — in a project the importing user can read, the same
+            rule as POST /links (a key never silently means the item of this project with the same number)."""
+            if ":" not in ref:
+                return resolve(ref)
+            other_key, item_key = ref.split(":", 1)
+            other = db.execute(select(Project).where(Project.key == other_key.strip().upper())).scalar_one_or_none()
+            if other is None or not has_role(db, other, actor, "viewer"):
+                return None  # "not found": whether the project exists is not revealed
+            return db.execute(select(Item).where(Item.project_id == other.id, Item.key == item_key.strip().upper(),
+                                                 Item.deleted_at.is_(None))).scalar_one_or_none()
+
         for idx, item, parent_key in pending_parents:
             parent = resolve(parent_key)
             try:
@@ -368,7 +389,7 @@ def import_rows(
                 fail(idx, exc, item.key)
         for idx, item, lk, targets in pending_links:
             for ref in targets:
-                target = resolve(ref)
+                target = resolve_target(ref)
                 try:
                     if target is None:
                         raise ValidationFailed(f"{lk} target '{ref}' not found")

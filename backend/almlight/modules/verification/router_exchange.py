@@ -116,7 +116,7 @@ def export_cases_xlsx(project_key: str, document: str | None = None, keys: list[
                       db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_xlsx(db, project, items), f"{project.key}-test-cases.xlsx", XLSX)
+    return _download(case_exchange.export_xlsx(db, project, items, viewer=user), f"{project.key}-test-cases.xlsx", XLSX)
 
 
 @router.get("/test-cases/export.csv", summary="Test cases with their steps as CSV (one row per step)")
@@ -127,7 +127,7 @@ def export_cases_csv(project_key: str, document: str | None = None, keys: list[s
                      db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_csv(db, project, items), f"{project.key}-test-cases.csv",
+    return _download(case_exchange.export_csv(db, project, items, viewer=user), f"{project.key}-test-cases.csv",
                      "text/csv; charset=utf-8")
 
 
@@ -139,7 +139,7 @@ def export_cases_json(project_key: str, document: str | None = None, keys: list[
                       db: Session = Depends(get_db)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_json(db, project, items), f"{project.key}-test-cases.json",
+    return _download(case_exchange.export_json(db, project, items, viewer=user), f"{project.key}-test-cases.json",
                      "application/json")
 
 

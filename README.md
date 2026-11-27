@@ -50,7 +50,8 @@ ALMlight.)*
 - **Full history**: immutable versions (`A.1, A.2 … B.1`), diff and restore. Released revisions are frozen and
   changed through *Revise*.
 - **Traceability**: typed links with rules, suspect links when a linked item changes, impact analysis, a trace
-  matrix and coverage from stakeholder needs to test results.
+  matrix and coverage from stakeholder needs to test results. Links may lead into other projects; whoever cannot
+  read the other project sees that a link exists, never what is at its end.
 - **Function orientation**: for a configurable product line with mandatory evidence — which evidence is already
   valid for a new configuration and what that saves in physical tests, along each functional chain where it breaks,
   and a shelf of function building blocks against platforms and offer levels. Read-only views over the item and
@@ -268,7 +269,7 @@ calculator.
 | [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
 | [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
 | [Safety & security library](docs/23-safety-security-library.md) | Five process templates oriented to ISO 26262, ISO/SAE 21434, IEC 62443 and IEC 61508: chains, rating tables to calibrate, gap queries, limits |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0040 |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0041 |
 
 ## Technology
 
@@ -285,15 +286,21 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 912 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 940 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 129 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 133 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.12.0: **verification exchange** — a run is executed offline through its Excel export and the filled-in file
+Version 0.12.1: fixes on top of 0.12.0 — the **far end of a link into a project you cannot read is redacted** everywhere
+it could surface (links, verification and coverage, impact, suspects, tree, BOM, plans, history, exports, ReqIF, live
+events, notifications, the assistant; [guide](docs/09-api-and-integrations.md#917-cross-project-links-and-access),
+[ADR-0041](docs/adr/0041-cross-project-links-are-redacted-for-readers-without-access.md)); a **change order no longer
+releases or obsoletes items of another project** (they are listed to be released in their own project); the new-item
+form shows the model's default values at once, so computed ratings are visible while typing. Version 0.12.0:
+**verification exchange** — a run is executed offline through its Excel export and the filled-in file
 goes back into the same run, with a preview and conflicts reported where a colleague entered a result online meanwhile;
 test cases travel with their steps as Excel, CSV or JSON; CI results are read from TestNG, NUnit, xUnit.net, VSTest
 TRX, Robot Framework, Cucumber and behave besides JUnit; a run has a PDF report

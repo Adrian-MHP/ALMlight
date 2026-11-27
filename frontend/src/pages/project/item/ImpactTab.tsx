@@ -1,7 +1,8 @@
 import { Alert, Badge, Card, Group, Table, Text } from "@mantine/core";
 import { useImpact } from "@/api/hooks";
+import { isRedacted } from "@/api/types";
 import type { ItemDetail } from "@/api/types";
-import { ItemLink, StateBadge, TypeBadge } from "@/components/badges";
+import { ItemLink, RedactedItem, StateBadge, TypeBadge } from "@/components/badges";
 import { useProjectCtx } from "../ProjectLayout";
 import { tx } from "@/lib/i18n";
 
@@ -23,7 +24,12 @@ export function ImpactTab({ item }: { item: ItemDetail }) {
             <Table.Tr><Table.Th>{tx("Depth")}</Table.Th><Table.Th>{tx("Item")}</Table.Th><Table.Th>{tx("Type")}</Table.Th><Table.Th>{tx("State")}</Table.Th><Table.Th>{tx("Reached via")}</Table.Th></Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {data.impacted.map((r) => (
+            {data.impacted.map((r, i) => isRedacted(r.item) ? (
+              <Table.Tr key={`redacted-${i}`}>
+                <Table.Td w={60}><Badge variant="outline" color="gray">{r.depth}</Badge></Table.Td>
+                <Table.Td colSpan={4}><RedactedItem project={r.item.project} /></Table.Td>
+              </Table.Tr>
+            ) : (
               <Table.Tr key={r.item.id}>
                 <Table.Td w={60}><Badge variant="outline" color="gray">{r.depth}</Badge></Table.Td>
                 <Table.Td><ItemLink item={r.item} withTitle /></Table.Td>

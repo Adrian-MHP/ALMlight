@@ -19,7 +19,7 @@ from almlight.modules.items.fields import normalize_fields
 from almlight.modules.items.lifecycle import is_frozen
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import has_role
+from almlight.modules.projects.access import Viewer, has_role, may_read
 from almlight.modules.projects.metamodel import LinkTypeDef
 from almlight.modules.projects.models import Project
 from almlight.modules.variants.expressions import normalize as normalize_expr
@@ -47,6 +47,11 @@ def _ensure_source_editable(project: Project, lt: LinkTypeDef, source: Item) -> 
             f"{source.key} is frozen — links of type '{lt.label}' belong to it and cannot change now",
             {"item": source.key, "state": source.state},
         )
+
+
+def _ends(source: Item | None, target: Item | None) -> dict[uuid.UUID, uuid.UUID]:
+    """Item id -> project id of the ends of a link, for the audit entry (it need not look them up)."""
+    return {i.id: i.project_id for i in (source, target) if i is not None}
 
 
 def _creates_cycle(db: Session, type_key: str, source_id: uuid.UUID, target_id: uuid.UUID) -> bool:
@@ -139,6 +144,7 @@ def create_link(
         summary=f"{source.key} {lt.label} {target.key}",
         details={"type": type_key, "source": source.key, "target": target.key, "attributes": attrs},
         related_ids=[source.id, target.id],
+        related_projects={source.id: source.project_id, target.id: target.project_id},
     )
     emit(db, "link.created", project.id, {"link_id": link.id, "type": type_key, "source": source.key,
                                           "target": target.key})
@@ -204,6 +210,7 @@ def update_link(
         summary=f"Updated link {source.key} {lt.label} {target.key if target else ''}",
         details={**changes, "previous_link_id": link.id},
         related_ids=[link.source_id, link.target_id],
+        related_projects=_ends(source, target),
     )
     return successor
 
@@ -235,6 +242,7 @@ def delete_link(db: Session, project: Project, actor: User | None, link: Link) -
         summary=f"Removed: {source.key} {lt.label} {target.key}",
         details={"type": link.type_key, "source": source.key, "target": target.key},
         related_ids=[source.id, target.id],
+        related_projects={source.id: source.project_id, target.id: target.project_id},
     )
     emit(db, "link.deleted", project.id, {"link_id": link.id, "type": link.type_key, "source": source.key,
                                           "target": target.key})
@@ -266,6 +274,7 @@ def confirm_link(db: Session, project: Project, actor: User | None, link: Link, 
         summary=f"Confirmed suspect link {source.key if source else ''} -> {target.key if target else ''}",
         details={"comment": comment},
         related_ids=[link.source_id, link.target_id],
+        related_projects=_ends(source, target),
     )
     return link
 
@@ -302,12 +311,25 @@ def soft_delete_links_of(db: Session, item: Item, actor: User | None, at: dateti
 
 @dataclass
 class LinkView:
+    """One link of an item with its other end. ``other`` is ``None`` when that end lies in a project the viewer cannot
+    read: ``hidden_project`` then names it, and nothing else about it may be shown (docs/04, docs/09)."""
+
     link: Link
-    other: Item
+    other: Item | None
     direction: str  # outgoing | incoming
+    hidden_project: uuid.UUID | None = None
 
 
-def links_of(db: Session, item: Item) -> list[LinkView]:
+def links_of(db: Session, item: Item, *, viewer: Viewer) -> list[LinkView]:
+    """The live links of ``item``, both directions. The far end in a project ``viewer`` cannot read is not returned
+    (``other`` is ``None``); the link itself stays, so counts and suspect logic remain honest."""
+    home = db.get(Project, item.project_id)
+
+    def view(link: Link, other: Item, direction: str) -> LinkView:
+        if may_read(db, viewer, other.project_id, home):
+            return LinkView(link, other, direction)
+        return LinkView(link, None, direction, other.project_id)
+
     out: list[LinkView] = []
     rows = db.execute(
         select(Link, Item)
@@ -315,14 +337,14 @@ def links_of(db: Session, item: Item) -> list[LinkView]:
         .where(Link.source_id == item.id, Link.deleted_at.is_(None), Item.deleted_at.is_(None))
         .order_by(Link.type_key, Link.position.nulls_last(), Item.key)
     ).all()
-    out += [LinkView(link, other, "outgoing") for link, other in rows]
+    out += [view(link, other, "outgoing") for link, other in rows]
     rows = db.execute(
         select(Link, Item)
         .join(Item, Item.id == Link.source_id)
         .where(Link.target_id == item.id, Link.deleted_at.is_(None), Item.deleted_at.is_(None))
         .order_by(Link.type_key, Item.key)
     ).all()
-    out += [LinkView(link, other, "incoming") for link, other in rows]
+    out += [view(link, other, "incoming") for link, other in rows]
     return out
 
 
@@ -360,12 +382,16 @@ def descendant_ids(db: Session, root_id: uuid.UUID, structural_types: list[str])
     return [r[0] for r in db.execute(sql, {"root": str(root_id), "types": structural_types})]
 
 
-def impact_analysis(db: Session, project: Project, item: Item, max_depth: int = 8) -> list[dict[str, Any]]:
+def impact_analysis(db: Session, project: Project, item: Item, max_depth: int = 8, *, viewer: Viewer
+                    ) -> list[dict[str, Any]]:
     """Items affected by a change of ``item``.
 
     Follows dependency links backwards (everything that depends on the item, transitively:
     derived requirements, satisfying elements, verifying tests, ...) and adds the
     *where-used* chain along structural links (documents and assemblies containing them).
+
+    An affected item in a project ``viewer`` cannot read stays in the result as an entry without an item
+    (``item`` is ``None``, ``hidden_project`` names the project): the impact is real, its content is not theirs.
     """
     dep_types = [lt.key for lt in project.model.link_types if lt.suspect_on_target_change]
     structural = project.model.structural_link_types()
@@ -422,12 +448,18 @@ def impact_analysis(db: Session, project: Project, item: Item, max_depth: int = 
         for i in db.execute(
             select(Item).where(Item.id.in_({f["via_item_id"] for f in found.values()}))
         ).scalars()
+        if may_read(db, viewer, i.project_id, project)
     }
     result = []
     for iid, info in found.items():
         it = items.get(iid)
         if it is None:
             continue
-        result.append({"item": it, "via_item_key": via_keys.get(info["via_item_id"]), **info})
-    result.sort(key=lambda r: (r["depth"], r["item"].type_key, r["item"].key))
+        if may_read(db, viewer, it.project_id, project):
+            result.append({"item": it, "hidden_project": None, "via_item_key": via_keys.get(info["via_item_id"]),
+                           **info})
+        else:
+            result.append({"item": None, "hidden_project": it.project_id, "via_item_key": None, **info})
+    result.sort(key=lambda r: (r["depth"], r["item"] is None, r["item"].type_key if r["item"] else "",
+                               r["item"].key if r["item"] else ""))
     return result

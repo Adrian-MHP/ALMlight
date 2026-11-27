@@ -58,7 +58,7 @@ release of those products.
 
 | Capability | Reference expectation | Ariadne | Notes |
 |---|---|---|---|
-| Typed links with allowed source/target types | both | ● | Cross-project links |
+| Typed links with allowed source/target types | both | ● | Cross-project links; the far end is redacted for readers without access to that project ([9.17](09-api-and-integrations.md#917-cross-project-links-and-access)) |
 | Suspect links when a linked item changes | Polarion suspect links | ● | Review and confirm |
 | Impact analysis | both | ● | Dependents and where-used |
 | Traceability matrix and coverage | Polarion | ● | From stakeholder needs to test results |

@@ -21,6 +21,7 @@ from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, may_read
 from almlight.modules.projects.models import Project
 
 NS = "http://www.omg.org/spec/ReqIF/20110401/reqif.xsd"
@@ -46,18 +47,18 @@ def _string_value(values: ET.Element, definition_id: str, value: str) -> None:
     _sub(_sub(av, "DEFINITION"), "ATTRIBUTE-DEFINITION-STRING-REF").text = definition_id
 
 
-def export_reqif(db: Session, project: Project, root: Item | None = None) -> bytes:
+def export_reqif(db: Session, project: Project, root: Item | None = None, *, viewer: Viewer) -> bytes:
     """The .reqif XML only (image objects reference files that only a .reqifz carries)."""
-    return build_reqif(db, project, root)[0]
+    return build_reqif(db, project, root, viewer=viewer)[0]
 
 
 def export_package(db: Session, project: Project, root: Item | None = None,
-                   fmt: str = "auto") -> tuple[bytes, str, str]:
+                   fmt: str = "auto", *, viewer: Viewer) -> tuple[bytes, str, str]:
     """``(content, extension, media type)``: a .reqifz archive when images are included (or requested)."""
     import io
     import zipfile
 
-    xml, files = build_reqif(db, project, root)
+    xml, files = build_reqif(db, project, root, viewer=viewer)
     if fmt == "reqifz" or (fmt == "auto" and files):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -68,7 +69,21 @@ def export_package(db: Session, project: Project, root: Item | None = None,
     return xml, "reqif", "application/xml"
 
 
-def build_reqif(db: Session, project: Project, root: Item | None = None) -> tuple[bytes, dict[str, bytes]]:
+def _readable_below(db: Session, project: Project, root: Item, structural: list[str], viewer: Viewer) -> list[Item]:
+    out: dict[uuid.UUID, Item] = {}
+    frontier = [root]
+    while frontier:
+        parent = frontier.pop()
+        for _, child in links_svc.children(db, parent, structural):
+            if child.id in out or child.id == root.id or not may_read(db, viewer, child.project_id, project):
+                continue
+            out[child.id] = child
+            frontier.append(child)
+    return sorted(out.values(), key=lambda i: (i.type_key, i.seq))
+
+
+def build_reqif(db: Session, project: Project, root: Item | None = None, *, viewer: Viewer
+                ) -> tuple[bytes, dict[str, bytes]]:
     from almlight.modules.images.service import EXTENSIONS
     from almlight.modules.io.rich_render import _image_info, image_bytes, xhtml_elements
 
@@ -89,8 +104,9 @@ def build_reqif(db: Session, project: Project, root: Item | None = None) -> tupl
     now = datetime.now(UTC).isoformat()
     structural = model.structural_link_types()
     if root is not None:
-        ids = links_svc.descendant_ids(db, root.id, structural)
-        items = db.execute(select(Item).where(Item.id.in_(ids))).scalars().all() if ids else []
+        # a structure may reuse elements of other projects: one the viewer cannot read is not exported, nor is anything
+        # below it (as in GET /tree: the walk stops there, so no object is left without its place in the hierarchy)
+        items = _readable_below(db, project, root, structural, viewer)
     else:
         req_types = [t.key for t in model.item_types if t.category == "requirement"]
         items = db.execute(

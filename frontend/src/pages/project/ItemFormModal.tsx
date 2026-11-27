@@ -3,7 +3,7 @@ import { Alert, Button, Group, Input, Modal, Select, Stack, Text, TextInput } fr
 import { useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
 import { useProjectMutation } from "@/api/hooks";
-import type { ItemDetail } from "@/api/types";
+import type { FieldDef, ItemDetail } from "@/api/types";
 import { FieldsForm } from "@/components/FieldsForm";
 import { ItemPicker } from "@/components/ItemPicker";
 import { HtmlEditor } from "@/components/rich/HtmlEditor";
@@ -23,6 +23,18 @@ interface Props {
   onSaved?: (item: ItemDetail) => void;
 }
 
+/** The model's field defaults of a type, as the server applies them when an item is created (`normalize_fields` with
+ *  `apply_defaults`): every non-computed field with a default. Prefilling them keeps the live calculated fields in step
+ *  with what the server will store. */
+function defaultValues(defs: FieldDef[] | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of defs ?? []) {
+    if (f.default === null || f.default === undefined || f.formula || f.classify || f.matrix) continue;
+    out[f.key] = Array.isArray(f.default) ? [...f.default] : f.default;
+  }
+  return out;
+}
+
 export function ItemFormModal({ opened, onClose, item, defaultType, types, parent: initialParent, position, navigateOnCreate = true, onSaved }: Props) {
   const { key, model } = useProjectCtx();
   const navigate = useNavigate();
@@ -40,12 +52,12 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
     setType(item?.type_key ?? defaultType ?? null);
     setTitle(item?.title ?? "");
     setDescription(item?.description ?? "");
-    setFields(item?.fields ?? {});
+    setFields(item?.fields ?? defaultValues(defaultType ? model.type(defaultType)?.fields : undefined));
     setApplicability(item?.applicability ?? "");
     setParent(initialParent ?? null);
     setNote("");
     setExprCheck(null);
-  }, [opened, item, defaultType, initialParent]);
+  }, [opened, item, defaultType, initialParent]); // eslint-disable-line react-hooks/exhaustive-deps -- a refreshed model must not wipe what is typed
 
   const typeDef = type ? model.type(type) : undefined;
   const save = useProjectMutation(key, async () => {
@@ -87,7 +99,7 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
       <Stack>
         {!item && (
           <Select label={tx("Type")} placeholder={tx("Choose an item type")} data={model.typeOptions((t) => !types || types.includes(t.key))}
-            value={type} onChange={(v) => { setType(v); setFields({}); }} searchable required data-testid="item-type" />
+            value={type} onChange={(v) => { setType(v); setFields(defaultValues(v ? model.type(v)?.fields : undefined)); }} searchable required data-testid="item-type" />
         )}
         {typeDef?.description && <Text size="xs" c="dimmed">{typeDef.description}</Text>}
         <TextInput label={tx("Title")} value={title} onChange={(e) => setTitle(e.currentTarget.value)} required data-autofocus

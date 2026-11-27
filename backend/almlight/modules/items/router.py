@@ -14,6 +14,7 @@ from almlight.core.deps import current_user, ui_locale
 from almlight.core.errors import NotFound
 from almlight.core.i18n import tr
 from almlight.core.schemas import Ok, Page, UserDirectory
+from almlight.modules.audit import service as audit_svc
 from almlight.modules.audit.models import AuditEntry
 from almlight.modules.collab.router import flush_item
 from almlight.modules.identity.models import User
@@ -35,7 +36,7 @@ from almlight.modules.items.schemas import (
     version_out,
 )
 from almlight.modules.links import service as links_svc
-from almlight.modules.projects.access import get_project
+from almlight.modules.projects.access import get_project, may_read, redacted_ref
 from almlight.modules.projects.models import Project
 from almlight.modules.workflow.models import WorkflowEvent
 
@@ -240,7 +241,10 @@ def history(project_key: str, item_key: str, user: User = Depends(current_user),
         .where(or_(AuditEntry.entity_id == str(item.id), AuditEntry.related_ids.contains([item.id])))
         .order_by(AuditEntry.id.desc()).limit(500)
     ).scalars().all()
-    return [{"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
+    # an entry that names an item in a project the caller cannot read (a cross-project link) is shown redacted
+    hidden = audit_svc.hidden_projects(db, list(entries), viewer=user, home=project)
+    return [audit_svc.redacted_entry(db, e, hidden[e.id], locale) if e.id in hidden else
+            {"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
              "summary": tr(e.summary, locale), "details": e.details} for e in entries]
 
 
@@ -421,13 +425,21 @@ def tree(project_key: str, item_key: str, depth: int = Query(default=10, ge=1, l
         return projects[item.project_id]
 
     def node(item, link, level: int, seen: frozenset) -> dict[str, Any]:
+        link_out = None if link is None else {
+            "id": str(link.id), "type": link.type_key, "position": link.position, "attributes": link.attributes,
+            "applicability": link.applicability, "suspect": link.suspect}
+        if not may_read(db, user, item.project_id, project):
+            # a platform module in a project the caller cannot read: the position in the structure stays, nothing
+            # of the item does, and nothing below it is followed
+            out = {**redacted_ref(db, item.project_id), "children": []}
+            if link_out is not None:
+                out["link"] = link_out
+            return out
         out = items_out(owner(item), [item], users)[0].model_dump(mode="json")
         if content:
             out["description"] = item.description
-        if link is not None:
-            out["link"] = {"id": str(link.id), "type": link.type_key, "position": link.position,
-                           "attributes": link.attributes, "applicability": link.applicability,
-                           "suspect": link.suspect}
+        if link_out is not None:
+            out["link"] = link_out
         kids = []
         if level < depth:
             for child_link, child in links_svc.children(db, item, structural):

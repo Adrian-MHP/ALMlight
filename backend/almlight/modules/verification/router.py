@@ -74,7 +74,7 @@ def list_runs(project_key: str, state: list[str] | None = Query(default=None), q
 def run_summary(project_key: str, run_key: str, user: User = Depends(current_user),
                 db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
-    return metrics.run_summary(db, project, service.require_run(db, project, run_key))
+    return metrics.run_summary(db, project, service.require_run(db, project, run_key), viewer=user)
 
 
 @router.get("/test-runs/{run_key}/records")
@@ -197,7 +197,7 @@ def import_junit(project_key: str, file: UploadFile = File(...), title: str | No
 def _export(db: Session, project_key: str, run_key: str, user: User, steps: bool):
     project = get_project(db, project_key, user)
     run = service.require_run(db, project, run_key)
-    return run, export.run_export_model(db, project, run, steps=steps)
+    return run, export.run_export_model(db, project, run, steps=steps, viewer=user)
 
 
 @router.get("/test-runs/{run_key}/export.xlsx", summary="Export a test run as an Excel workbook")
@@ -236,7 +236,7 @@ def item_verification(project_key: str, item_key: str, variant: str | None = Non
                       user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     item = items_svc.get_item(db, project, item_key)
-    return service.verification_status(db, project, [item], variant)[item.id]
+    return service.verification_status(db, project, [item], variant, viewer=user)[item.id]
 
 
 @router.get("/coverage")
@@ -244,14 +244,14 @@ def coverage(project_key: str, type: str, variant: str | None = None, user: User
              db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     items_svc.item_type(project, type)
-    return service.coverage(db, project, type, variant)
+    return service.coverage(db, project, type, variant, viewer=user)
 
 
 @router.get("/maturity", summary="Maturity per system element: specified / realised / verified / validated")
 def maturity(project_key: str, type: str | None = None, variant: str | None = None,
              user: User = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user)
-    return service.maturity(db, project, type, variant)
+    return service.maturity(db, project, type, variant, viewer=user)
 
 
 # Sub-routers (kept in their own files so they can be built independently); included last so the literal paths above

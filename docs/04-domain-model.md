@@ -85,6 +85,19 @@ a frozen source cannot gain or lose links (unless the link type allows it).
   structural links.
 - Links can carry attributes (quantity) and an applicability expression (variant-specific structure).
 
+**Links across projects.** A link may lead to an item of another project (`target: "PLAT:SE-4"`); creating it needs at
+least the viewer role there. The *other end* is then shown only to people who can read that project, by the same
+rules as `get_project` (member, administrator, or a project open to every signed-in user). For everyone else the link
+stays — it counts, it can be suspect, it affects coverage — but the far end is returned as
+`{"project": "PLAT", "redacted": true}`: no key, title, field, state, result or date. The owner of the link decides
+nothing here; the *reader's* access does. Where a flat list of keys has no room for a marker (CSV/Excel link columns,
+ReqIF, the link lines of a document export), the link is left out instead. A roll-up never reads what is hidden: a hidden
+test case counts as "not run" (so a requirement is never reported verified on evidence the reader cannot see), a hidden
+item planned into a release is not part of that release's progress for them. Audit entries that name a hidden item are
+shown as "change involving project X", the live channel and notifications drop the far end from their text.
+The rule is implemented once (`projects.access.readable_project_ids` / `may_read`) and listed per endpoint in
+[9.17](09-api-and-integrations.md#917-cross-project-links-and-access) ([ADR-0041](adr/0041-cross-project-links-are-redacted-for-readers-without-access.md)).
+
 ## 4.5 Lifecycle, approvals and signatures
 
 The state of an item is lifecycle metadata, not content: transitions do not create versions but are recorded as
@@ -92,7 +105,7 @@ The state of an item is lifecycle metadata, not content: transitions do not crea
 
 - **Guards** block a transition until a condition holds: `contained_items_released`, `has_affected_items`,
   `affected_items_revised`, `all_records_executed`.
-- **Effects** run after a transition: `release_affected_items` (closed-loop change).
+- **Effects** run after a transition: `release_affected_items` (closed-loop change; only the items of the order's own project, see [7](07-configuration-guide.md)).
 - **Approvals**: requesting a transition with an approval creates a request pinned to the current version; N users
   with the required role vote; the requester cannot approve (four-eyes) unless configured; a rejection needs a
   comment and can move the item back. Any content or state change invalidates pending approvals.

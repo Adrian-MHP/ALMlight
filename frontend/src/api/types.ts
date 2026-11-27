@@ -311,12 +311,17 @@ export interface Change {
 
 export interface HistoryEntry {
   id: number;
+  redacted?: boolean;
   ts: string;
-  actor: string;
+  actor: string | null;
   action: string;
   summary: string;
   details: Record<string, unknown>;
 }
+
+/** The other end of a cross-project link in a project the signed-in user cannot read: only the project is named. */
+export interface RedactedRef { project: string; redacted: true }
+export const isRedacted = (x: unknown): x is RedactedRef => typeof x === "object" && x !== null && (x as RedactedRef).redacted === true;
 
 export interface LinkView {
   id: string;
@@ -328,7 +333,7 @@ export interface LinkView {
   applicability: string | null;
   suspect: boolean;
   suspect_reason: string | null;
-  other: Item;
+  other: Item | RedactedRef;
 }
 
 export interface TransitionOption {
@@ -392,13 +397,16 @@ export interface TreeNode extends Item {
   description?: string;
   link?: { id: string; type: string; position: number | null; attributes: Record<string, unknown>; applicability: string | null; suspect: boolean };
   children: TreeNode[];
+  redacted?: boolean; // a node of a project the user cannot read: only `project` (and `link`) is set
+  project?: string;
 }
 
 export interface ImpactResult {
   root: string;
   count: number;
   by_type: Record<string, number>;
-  impacted: { item: Item; depth: number; via: string; via_item: string | null; relation: "depends" | "where_used" }[];
+  redacted?: number;
+  impacted: { item: Item | RedactedRef; depth: number; via: string; via_item: string | null; relation: "depends" | "where_used" }[];
 }
 
 export interface SuspectLink {
@@ -406,8 +414,8 @@ export interface SuspectLink {
   type: string;
   source: string;
   source_title: string;
-  target: string;
-  target_title: string;
+  target: string | RedactedRef;
+  target_title: string | null;
   reason: string | null;
   since: string | null;
 }
@@ -437,7 +445,7 @@ export interface BaselineCompare {
     changed: { key: string; type_key: string; title: string; from_version: string; to_version: string; changes: Change[] }[];
     unchanged: number;
   };
-  links: { added: { type: string; source: string; target: string }[]; removed: { type: string; source: string; target: string }[] };
+  links: { added: { type: string; source: string | RedactedRef; target: string | RedactedRef }[]; removed: { type: string; source: string | RedactedRef; target: string | RedactedRef }[] };
 }
 
 export interface CoverageRow {
@@ -482,7 +490,8 @@ export interface MaturityRow {
 
 export interface VerificationInfo {
   status: VerificationStatus;
-  tests: { key: string; title: string; status: VerificationStatus; suspect: boolean; result: string | null; executed_at: string | null; tested_version: string | null }[];
+  tests: ({ key: string; title: string; status: VerificationStatus; suspect: boolean; result: string | null; executed_at: string | null; tested_version: string | null; redacted?: undefined }
+    | { redacted: true; project: string; status: VerificationStatus; suspect: boolean })[];
 }
 
 export type RunResult = "not_run" | "passed" | "failed" | "blocked" | "skipped";
@@ -667,14 +676,15 @@ export interface Stats {
 
 export interface AuditEntry {
   id: number;
+  redacted?: boolean;
   ts: string;
-  actor: string;
+  actor: string | null;
   action: string;
-  entity_type: string;
+  entity_type: string | null;
   entity_id: string | null;
   summary: string;
   details: Record<string, unknown>;
-  hash: string;
+  hash: string | null;
 }
 
 export interface Member {
@@ -1089,6 +1099,7 @@ export interface BomRow {
   revision: string; version: string; state: string | null; state_category: string | null; quantity: number | null;
   unit: string | null; find_number: string | null; effective_from: string | null; effective_to: string | null;
   total_quantity: number; link_id: string; part_number: string | null; supplier: string | null; has_children: boolean;
+  redacted?: boolean; // an item of a project the user cannot read: only level, project and the link's quantities are set
 }
 export interface Bom { root: { key: string; title: string; version: string }; effective: string | null; rows: BomRow[];
   leaf_totals: { key: string; total_quantity: number }[] }

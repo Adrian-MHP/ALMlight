@@ -9,8 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
-from almlight.core.deps import current_user
+from almlight.core.deps import current_user, ui_locale
 from almlight.core.errors import NotFound
+from almlight.core.i18n import tr
 from almlight.core.schemas import Ok, UserDirectory
 from almlight.modules.collab.router import flush_item
 from almlight.modules.identity.models import User
@@ -56,9 +57,16 @@ def _request_out(db: Session, project: Project, req: ApprovalRequest, item: Item
     }
 
 
+def _translated(result: dict[str, Any], locale: str) -> dict[str, Any]:
+    """The reasons a change order gives for the items it left to their own projects, in the user's language."""
+    for x in result.get("left_to_their_projects", []):
+        x["reason"] = tr(x["reason"], locale) or x["reason"]
+    return result
+
+
 @router.get("/projects/{project_key}/items/{item_key}/transitions")
 def transitions(project_key: str, item_key: str, user: User = Depends(current_user),
-                db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+                db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> list[dict[str, Any]]:
     project = get_project(db, project_key, user)
     item = items_svc.get_item(db, project, item_key)
     out = []
@@ -66,7 +74,8 @@ def transitions(project_key: str, item_key: str, user: User = Depends(current_us
         t = opt.transition
         out.append({
             "key": t.key, "label": t.label, "to": t.to, "to_label": opt.to_label, "min_role": t.min_role,
-            "allowed": opt.allowed, "blocked_by": opt.blocked_by, "comment_required": t.comment_required,
+            "allowed": opt.allowed, "blocked_by": [tr(b, locale) or b for b in opt.blocked_by],
+            "comment_required": t.comment_required,
             "signature": t.signature,
             "approval": t.approval.model_dump() if t.approval else None,
             "pending_request_id": str(opt.pending_request.id) if opt.pending_request else None,
@@ -76,14 +85,15 @@ def transitions(project_key: str, item_key: str, user: User = Depends(current_us
 
 @router.post("/projects/{project_key}/items/{item_key}/transitions/{transition_key}")
 def run_transition(project_key: str, item_key: str, transition_key: str, body: TransitionIn,
-                   user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                   user: User = Depends(current_user), db: Session = Depends(get_db),
+                   locale: str = Depends(ui_locale)) -> dict[str, Any]:
     project = get_project(db, project_key, user, "viewer")
     item = items_svc.get_item(db, project, item_key)
     flush_item(db, item)  # the version that is reviewed/released includes the latest live edits
     result = engine.execute_transition(db, project, user, item, transition_key, comment=body.comment,
                                        password=body.password)
     db.commit()
-    return result
+    return _translated(result, locale)
 
 
 @router.get("/projects/{project_key}/items/{item_key}/approvals")
@@ -125,7 +135,7 @@ def _get_request(db: Session, project: Project, request_id: uuid.UUID) -> Approv
 
 @router.post("/projects/{project_key}/approvals/{request_id}/vote")
 def vote(project_key: str, request_id: uuid.UUID, body: VoteIn, user: User = Depends(current_user),
-         db: Session = Depends(get_db)) -> dict[str, Any]:
+         db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     req = _get_request(db, project, request_id)
     item = db.get(Item, req.item_id)
@@ -134,7 +144,7 @@ def vote(project_key: str, request_id: uuid.UUID, body: VoteIn, user: User = Dep
     result = engine.vote(db, project, user, req, decision=body.decision, comment=body.comment,
                          password=body.password)
     db.commit()
-    return result
+    return _translated(result, locale)
 
 
 @router.post("/projects/{project_key}/approvals/{request_id}/cancel", response_model=Ok)

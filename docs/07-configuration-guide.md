@@ -276,7 +276,7 @@ like the others (`hidden_pages: [matrices]`). Decision record: [ADR-0038](adr/00
 
 | Effect | Does |
 |---|---|
-| `release_affected_items` | moves affected items to their released state (action revise/add) or obsolete state (action obsolete) |
+| `release_affected_items` | moves affected items **of the change order's own project** to their released state (action revise/add) or obsolete state (action obsolete). An affected item of another project (a cross-project `affects` link) is never moved: its states, roles and approvals are that project's, and the order may have read access only. It stays untouched, does not block the order (guards skip it), and is listed in the transition response (`left_to_their_projects`: item, project, "Release it in its own project") and in the audit trail (`item.release_left`); release it in its own project |
 
 ## 7.4 Conventions the engine relies on
 

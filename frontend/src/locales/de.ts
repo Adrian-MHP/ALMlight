@@ -852,6 +852,8 @@ export const de: Record<string, string> = {
   "No items match.": "Keine passenden Objekte.",
   "No link type fits all selected types": "Kein Verknüpfungstyp passt zu allen gewählten Typen",
   "No links yet.": "Noch keine Verknüpfungen.",
+  "An item in project {project}": "Ein Objekt in Projekt {project}",
+  "You have no access to project {project}; the link exists, its item is not shown.": "Sie haben keinen Zugriff auf Projekt {project}; die Verknüpfung besteht, ihr Objekt wird nicht angezeigt.",
   "No matching items": "Keine passenden Objekte",
   "No open tasks this week and no time recorded.": "Keine offenen Aufgaben in dieser Woche und keine Zeit erfasst.",
   "No people with planned or recorded work.": "Keine Personen mit geplanter oder erfasster Arbeit.",

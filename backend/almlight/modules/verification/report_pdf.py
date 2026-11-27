@@ -46,7 +46,7 @@ def _text(value: Any, limit: int = MAX_CELL_TEXT, marker: str = "") -> str:
 
 
 def render_run_report(db: Session, project: Project, run: Item, *, steps: str = "failed", locale: str | None = None,
-                      user: User | None = None) -> bytes:
+                      user: User) -> bytes:
     """The report as PDF bytes. ``steps``: ``failed`` (steps of failed and blocked tests), ``all`` or ``none``."""
     import io
 
@@ -62,7 +62,7 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
     records = db.execute(select(func.count()).select_from(TestRecord).where(TestRecord.run_id == run.id)).scalar_one()
     if records > MAX_RUN_PDF:
         raise xlsx_safe.refuse("too_large", f"The run has more than {MAX_RUN_PDF} test cases - export it as Excel")
-    model = export.run_export_model(db, project, run, steps=steps != "none", for_pdf=True)
+    model = export.run_export_model(db, project, run, steps=steps != "none", for_pdf=True, viewer=user)
     t = lambda text, **kw: i18n.t(locale, text, **kw)  # noqa: E731
     document_export._register_fonts()  # noqa: SLF001 — shared with the document export
     f = document_export._FONT  # noqa: SLF001

@@ -158,7 +158,8 @@ def medini_export(project_key: str, kind: str, user: User = Depends(current_user
     project = get_project(db, project_key, user)
     if kind not in ("hara", "fmea"):
         raise ValidationFailed("Choose hara or fmea")
-    data = medini.export_hara(db, project) if kind == "hara" else medini.export_fmea(db, project)
+    export = medini.export_hara if kind == "hara" else medini.export_fmea
+    data = export(db, project, viewer=user)
     return _download(data, f"{project.key}-{kind}.xlsx",
                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 

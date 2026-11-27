@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from almlight.core.errors import ValidationFailed
 from almlight.core.richtext import html_diff, to_text
+from almlight.modules.audit import service as audit
 from almlight.modules.audit.models import AuditEntry
 from almlight.modules.baselines.models import Baseline, BaselineItem
 from almlight.modules.branches.models import BranchItem
@@ -28,6 +29,7 @@ from almlight.modules.integrations.models import ExternalRef
 from almlight.modules.io.document_snapshot import DocNode, DocSnapshot, build_snapshot
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import Viewer, may_read
 from almlight.modules.projects.models import Project
 
 _WORD = re.compile(r"\s+|[^\s\w]|\w+")
@@ -46,9 +48,12 @@ def all_time_members(db: Session, project: Project, root: Item) -> set[uuid.UUID
     return seen
 
 
-def history(db: Session, project: Project, root: Item, limit: int = 500) -> dict[str, Any]:
+def history(db: Session, project: Project, root: Item, limit: int = 500, *, viewer: Viewer,
+            locale: str | None = None) -> dict[str, Any]:
     members = all_time_members(db, project, root)
-    keys = {i.id: i.key for i in db.execute(select(Item).where(Item.id.in_(members))).scalars()}
+    # the keys of items in projects the viewer cannot read (platform modules, cross-project structure) stay unnamed
+    keys = {i.id: i.key for i in db.execute(select(Item).where(Item.id.in_(members))).scalars()
+            if may_read(db, viewer, i.project_id, project)}
     entries = db.execute(
         select(AuditEntry).where(AuditEntry.project_id == project.id,
                                  or_(AuditEntry.related_ids.overlap(list(members)),
@@ -59,10 +64,12 @@ def history(db: Session, project: Project, root: Item, limit: int = 500) -> dict
         select(Baseline).join(BaselineItem, BaselineItem.baseline_id == Baseline.id)
         .where(Baseline.project_id == project.id, BaselineItem.item_id == root.id).order_by(Baseline.created_at.desc())
     ).scalars().all()
+    hidden = audit.hidden_projects(db, list(entries), viewer=viewer, home=project)
     return {
         "document": root.key,
         "created_at": root.created_at.isoformat(),
-        "entries": [{"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
+        "entries": [{**audit.redacted_entry(db, e, hidden[e.id], locale), "items": []} if e.id in hidden else
+                    {"id": e.id, "ts": e.ts.isoformat(), "actor": e.actor_name, "action": e.action,
                      "summary": e.summary,
                      "items": sorted({keys[r] for r in e.related_ids if r in keys})} for e in entries],
         "baselines": [{"id": str(b.id), "name": b.name, "created_at": b.created_at.isoformat(),
@@ -284,6 +291,6 @@ def parse_at(value: str | None) -> datetime | None:
 
 
 def snapshot_for(db: Session, project: Project, root: Item, *, at: str | None, baseline: uuid.UUID | None,
-                 variant: str | None = None, locale: str | None = None) -> DocSnapshot:
+                 variant: str | None = None, locale: str | None = None, viewer: Viewer) -> DocSnapshot:
     return build_snapshot(db, project, root, at=parse_at(at), baseline_id=baseline, variant_key=variant,
-                          locale=locale)
+                          locale=locale, viewer=viewer)

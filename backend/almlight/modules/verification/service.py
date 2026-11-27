@@ -39,6 +39,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import ensure_editable, state_def
 from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
+from almlight.modules.projects.access import SYSTEM_READER, Viewer, may_read, redacted_ref
 from almlight.modules.projects.models import Project
 from almlight.modules.verification.models import RESULTS, SOURCES, TestRecord
 from almlight.modules.workflow.models import WorkflowEvent
@@ -641,7 +642,7 @@ def _auto_close(db: Session, project: Project, actor: User | None, run: Item) ->
     if not path:
         return
     for t in path:
-        if any(_guard_failures(db, project, run, g) for g in t.guards):
+        if any(_guard_failures(db, project, run, g, viewer=SYSTEM_READER) for g in t.guards):
             return
         old = run.state
         run.state = t.to
@@ -706,8 +707,15 @@ def test_case_status(rec: TestRecord | None, test_case_version_no: int, suspect:
     return "passed" if rec.result == "passed" else "not_run"
 
 
-def verification_status(db: Session, project: Project, targets: list[Item], variant: str | None = None
-                        ) -> dict[uuid.UUID, dict[str, Any]]:
+def verification_status(db: Session, project: Project, targets: list[Item], variant: str | None = None, *,
+                        viewer: Viewer) -> dict[uuid.UUID, dict[str, Any]]:
+    """The verification status of each target and the test cases behind it.
+
+    A test case of another project (a cross-project ``verifies`` link) counts with the results of *its own* project's
+    runs. If ``viewer`` cannot read that project, the test case is listed as ``{project, redacted: true, suspect}`` —
+    no key, title, result or date — and counts as "not run" ("retest" when the link is suspect): what they cannot see
+    never makes a target look verified. The runs of another project are not filtered by this project's ``variant``
+    (variant keys are per project). ``viewer`` is required: a person, or ``SYSTEM_READER`` for work nobody is shown."""
     types = _verification_link_types(project)
     status: dict[uuid.UUID, dict[str, Any]] = {t.id: {"status": "none", "tests": []} for t in targets}
     if not targets or not types:
@@ -717,9 +725,21 @@ def verification_status(db: Session, project: Project, targets: list[Item], vari
         .where(Link.target_id.in_(status.keys()), Link.type_key.in_(types), Link.deleted_at.is_(None),
                Item.deleted_at.is_(None))
     ).all()
-    tc_ids = list({tc.id for _, tc in rows})
-    latest = latest_results(db, project, tc_ids, variant, {tc.id: tc.version_no for _, tc in rows})
+    visible = [(link, tc) for link, tc in rows if may_read(db, viewer, tc.project_id, project)]
+    latest: dict[uuid.UUID, TestRecord] = {}
+    by_project: dict[uuid.UUID, list[Item]] = defaultdict(list)
+    for _, tc in visible:
+        by_project[tc.project_id].append(tc)
+    for pid, tcs in by_project.items():  # the results of a test case are in the runs of the test case's project
+        owner = project if pid == project.id else db.get(Project, pid)
+        # variant keys are per project: this project's variant is not a filter on the runs of another project
+        latest.update(latest_results(db, owner, list({tc.id for tc in tcs}), variant if pid == project.id else None,
+                                     {tc.id: tc.version_no for tc in tcs}))
     for link, tc in rows:
+        if not may_read(db, viewer, tc.project_id, project):
+            status[link.target_id]["tests"].append({**redacted_ref(db, tc.project_id), "suspect": link.suspect,
+                                                    "status": "retest" if link.suspect else "not_run"})
+            continue
         rec = latest.get(tc.id)
         st = test_case_status(rec, tc.version_no, link.suspect)
         status[link.target_id]["tests"].append({
@@ -736,7 +756,8 @@ def verification_status(db: Session, project: Project, targets: list[Item], vari
     return status
 
 
-def coverage(db: Session, project: Project, type_key: str, variant: str | None = None) -> dict[str, Any]:
+def coverage(db: Session, project: Project, type_key: str, variant: str | None = None, *,
+             viewer: Viewer) -> dict[str, Any]:
     """Coverage of one item type: refinement, allocation and verification per item."""
     reqs = db.execute(
         select(Item).where(Item.project_id == project.id, Item.type_key == type_key, Item.deleted_at.is_(None))
@@ -753,7 +774,7 @@ def coverage(db: Session, project: Project, type_key: str, variant: str | None =
             counts[link.target_id][link.type_key] += 1
             if link.suspect:
                 suspects[link.target_id] += 1
-    ver = verification_status(db, project, list(reqs), variant)
+    ver = verification_status(db, project, list(reqs), variant, viewer=viewer)
     sem = project.model.semantics
     rows = []
     for r in reqs:
@@ -780,7 +801,7 @@ def coverage(db: Session, project: Project, type_key: str, variant: str | None =
 
 
 def maturity(db: Session, project: Project, element_type: str | None = None,
-             variant: str | None = None) -> list[dict[str, Any]]:
+             variant: str | None = None, *, viewer: Viewer) -> list[dict[str, Any]]:
     """Maturity per element: specified / realised / verified / validated.
 
     * specified — requirements are allocated to the element and all of them are released
@@ -796,41 +817,48 @@ def maturity(db: Session, project: Project, element_type: str | None = None,
     ).scalars().all()
     out = []
     for el in elements:
-        reqs = db.execute(
+        allocated = db.execute(
             select(Item).join(Link, Link.target_id == Item.id)
             .where(Link.source_id == el.id, Link.type_key == sem.satisfies_link, Link.deleted_at.is_(None),
                    Item.deleted_at.is_(None))
         ).scalars().all()
+        # requirements of a project the viewer cannot read count as allocated, but never as released or verified
+        reqs = [r for r in allocated if may_read(db, viewer, r.project_id, project)]
+        unseen = len(allocated) - len(reqs)
         released = [r for r in reqs if (s := state_def(project, r)) and s.released]
-        specified = "done" if reqs and len(released) == len(reqs) else ("partial" if reqs else "none")
+        specified = "done" if allocated and len(released) == len(allocated) else ("partial" if allocated else "none")
         el_state = state_def(project, el)
         realised = "done" if el_state and el_state.released else (
             "partial" if el_state and el_state.category == "review" else "none")
-        ver = verification_status(db, project, [*reqs, el], variant)
-        req_status = [ver[r.id]["status"] for r in reqs]
+        ver = verification_status(db, project, [*reqs, el], variant, viewer=viewer)
+        req_status = [ver[r.id]["status"] for r in reqs] + ["not_run"] * unseen
         if ver[el.id]["status"] != "none":
             req_status.append(ver[el.id]["status"])
         verified = ("done" if req_status and all(s == "passed" for s in req_status)
                     else "partial" if any(s == "passed" for s in req_status) else "none")
-        upstream = _upstream_stakeholder(db, project, [r.id for r in reqs])
-        up_status = verification_status(db, project, upstream, variant)
-        vals = [v["status"] for v in up_status.values()]
+        upstream, upstream_unseen = _upstream_stakeholder(db, project, [r.id for r in reqs], viewer=viewer)
+        up_status = verification_status(db, project, upstream, variant, viewer=viewer)
+        vals = [v["status"] for v in up_status.values()] + ["not_run"] * upstream_unseen
         validated = ("done" if vals and all(s == "passed" for s in vals)
                      else "partial" if any(s == "passed" for s in vals) else "none")
         out.append({"id": str(el.id), "key": el.key, "title": el.title, "level": el.fields.get("level"),
-                    "state": el.state, "version": el.version_label, "requirements": len(reqs),
+                    "state": el.state, "version": el.version_label, "requirements": len(allocated),
                     "specified": specified, "realised": realised, "verified": verified, "validated": validated})
     return out
 
 
-def _upstream_stakeholder(db: Session, project: Project, req_ids: list[uuid.UUID]) -> list[Item]:
+def _upstream_stakeholder(db: Session, project: Project, req_ids: list[uuid.UUID], *, viewer: Viewer
+                         ) -> tuple[list[Item], int]:
+    """The stakeholder requirements upstream of the requirements, and how many more lie in projects ``viewer`` cannot
+    read (counted, not named, and the chain is not followed through them)."""
     sem = project.model.semantics
     stakeholder_types = [t for t in sem.stakeholder_types if project.model.item_type(t)]
     if not req_ids or not stakeholder_types:
-        return []
+        return [], 0
     seen = set(req_ids)
     frontier = list(req_ids)
     found: dict[uuid.UUID, Item] = {}
+    unseen: set[uuid.UUID] = set()
     while frontier:
         rows = db.execute(
             select(Item).join(Link, Link.target_id == Item.id)
@@ -842,7 +870,11 @@ def _upstream_stakeholder(db: Session, project: Project, req_ids: list[uuid.UUID
             if it.id in seen:
                 continue
             seen.add(it.id)
+            if not may_read(db, viewer, it.project_id, project):
+                if it.type_key in stakeholder_types:
+                    unseen.add(it.id)
+                continue
             frontier.append(it.id)
             if it.type_key in stakeholder_types:
                 found[it.id] = it
-    return list(found.values())
+    return list(found.values()), len(unseen)

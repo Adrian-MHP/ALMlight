@@ -3,6 +3,7 @@ configurable columns and sorting, bulk edit, Kanban boards with drag & drop tran
 the timeline (critical path, baseline comparison, rescheduling, dependencies) and the workflow viewer."""
 
 import re
+import time
 import uuid
 from datetime import date, timedelta
 from urllib.parse import quote
@@ -19,6 +20,29 @@ def create(page: Page, type_: str, title: str, **fields) -> str:
     resp = page.request.post(f"{API}/items", data={"type": type_, "title": title, "fields": fields})
     assert resp.ok, resp.text()
     return resp.json()["key"]
+
+
+def test_typing_survives_a_slow_query_format(page: Page):
+    """The query box formats the current query through the API when it opens. That answer may arrive after the user
+    has started typing: it must not overwrite what they wrote, nor leave Apply disabled."""
+    login(page, "alex", DEMO_PW)
+
+    def slow(route):
+        time.sleep(1.5)
+        route.continue_()
+
+    page.route("**/query/format", slow)
+    page.goto("/p/DEMO/items")
+    page.get_by_test_id("qtext-toggle").click()
+    page.get_by_test_id("qtext").fill("type:system_requirement")
+    typed_at = time.monotonic()
+    page.wait_for_timeout(2500)  # the formatting answer lands while we wait
+    assert time.monotonic() - typed_at > 1.5
+    expect(page.get_by_test_id("qtext")).to_have_value("type:system_requirement")
+    expect(page.get_by_test_id("qtext-apply")).to_be_enabled()
+    page.unroute("**/query/format")
+    page.get_by_test_id("qtext-apply").click()
+    expect(page.get_by_test_id("qchip-type")).to_contain_text("System Requirement")
 
 
 def test_query_builder_language_columns_and_sorting(page: Page):

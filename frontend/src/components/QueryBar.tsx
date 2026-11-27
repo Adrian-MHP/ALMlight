@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon, Alert, Button, Checkbox, CloseButton, Code, CopyButton, Divider, Group, Menu, NumberInput, Popover, ScrollArea,
   SegmentedControl, Stack, TagsInput, Text, TextInput, Tooltip,
@@ -354,10 +354,19 @@ function QueryText({ projectKey, value, onChange }: { projectKey: string; value:
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  // ``dirty`` drives the Apply button; the ref is what the in-flight request below can still read
+  const dirtyRef = useRef(false);
+  function typed(next: string) {
+    dirtyRef.current = true;
+    setDirty(true);
+    setText(next);
+  }
   useEffect(() => {
     let cancelled = false;
+    dirtyRef.current = false;  // a new authoritative query resyncs the box
     api.post<{ text: string }>(`/projects/${projectKey}/query/format`, { q: value.q || null, conditions: value.conditions })
-      .then((r) => { if (!cancelled) { setText(r.text); setDirty(false); setError(null); } })
+      // an answer that arrives late must not overwrite what was typed while it was in flight, nor disable Apply
+      .then((r) => { if (!cancelled && !dirtyRef.current) { setText(r.text); setDirty(false); setError(null); } })
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, [projectKey, value]);
@@ -374,7 +383,7 @@ function QueryText({ projectKey, value, onChange }: { projectKey: string; value:
     <Stack gap={4}>
       <Group gap={6} wrap="nowrap" align="flex-start">
         <TextInput style={{ flex: 1 }} size="xs" styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }} value={text} placeholder={tx("type:system_requirement state:(draft OR in_review) NOT link.verifies.in:*")}
-          onChange={(e) => { setText(e.currentTarget.value); setDirty(true); }} onKeyDown={(e) => { if (e.key === "Enter") apply(); }}
+          onChange={(e) => typed(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter") apply(); }}
           data-testid="qtext" error={!!error} />
         <Button size="xs" onClick={apply} disabled={!dirty} data-testid="qtext-apply">{tx("Apply")}</Button>
         <CopyButton value={text}>

@@ -51,7 +51,7 @@ docker compose -f compose.test.yaml run --rm --no-deps backend-tests ruff check 
 docker run --rm -v "$PWD/frontend":/web -w /web node:22-alpine sh -c "npm ci && npm run build"
 docker compose -f compose.test.yaml up -d --build app && \
   docker compose -f compose.test.yaml run --rm e2e && \
-  docker compose -f compose.test.yaml down                                         # browser E2E (133)
+  docker compose -f compose.test.yaml down                                         # browser E2E (134)
 ```
 
 Never change application code to make a test pass. Every rule needs a negative test that proves it refuses.

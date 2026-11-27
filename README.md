@@ -288,7 +288,7 @@ docs/      concept, architecture, guides, ADRs
 ```bash
 docker compose -f compose.test.yaml run --rm backend-tests                      # 940 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 133 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 134 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 

@@ -303,8 +303,9 @@ Version 0.13.1: **reports compute in the database** — KPI, chart and table wid
 SQL instead of loading every matching item with its rich text. Measured on a project of 15,559 imported test reports:
 a report of 17 widgets went from 31 s to 0.6 s, and six reports opened at once take 0.9 s with the app at 183 MB,
 where before two at once exhausted its memory and restarted it. Variant-filtered
-widgets keep the item-by-item path and give the same numbers; stacked segments follow the enum option order. No
-database migration. Version 0.13.0: **regression testing across runs and releases** — a test run is built from the outcome of earlier
+widgets keep the item-by-item path and give the same numbers; stacked segments follow the enum option order.
+Horizontal report charts size their label axis to the labels (long ones cut with "…", whole in the tooltip), and
+chart and table values that are model labels show in the user's language. No database migration. Version 0.13.0: **regression testing across runs and releases** — a test run is built from the outcome of earlier
 runs (named, or every run planned into a release and its sub-releases, filtered by result such as failed or blocked; the
 cases enter at the current version), the same test cases are added to up to 20 runs in one action with a per-run report,
 a test case has a **test history** tab with every result across runs and releases, and a release shows a **verification

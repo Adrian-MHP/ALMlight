@@ -5,7 +5,7 @@ import type { ReportWidget, WidgetData } from "@/api/types";
 import { Markdown } from "@/components/Markdown";
 import { fmtDate } from "@/lib/format";
 import { useProjectCtx } from "../ProjectLayout";
-import { tx } from "@/lib/i18n";
+import { tm, tx } from "@/lib/i18n";
 
 export const PALETTE = ["indigo.6", "teal.6", "orange.6", "grape.6", "cyan.6", "pink.6", "lime.7", "yellow.6", "red.6", "blue.6",
   "violet.6", "gray.6"];
@@ -60,9 +60,20 @@ function ItemKey({ k }: { k: string }) {
   return <Link to={`/p/${key}/items/${k}`} className="item-key">{k}</Link>;
 }
 
+// The category axis of a horizontal bar chart is as wide as its longest label needs (12 px text, ~6.6 px a character),
+// within bounds; a longer label is cut with "…" on the axis and shown whole in the tooltip.
+const AXIS_MIN = 60;
+const AXIS_MAX = 280;
+const AXIS_CHARS = 40;
+const cut = (s: string) => (s.length > AXIS_CHARS ? `${s.slice(0, AXIS_CHARS - 1)}…` : s);
+const axisWidth = (labels: string[]) =>
+  Math.min(AXIS_MAX, Math.max(AXIS_MIN, Math.round(Math.max(0, ...labels.map((l) => cut(l).length)) * 6.6) + 14));
+
 function ChartView({ widget, data }: { widget: ReportWidget; data: WidgetData }) {
-  const groups = data.groups as { key: string; label: string; total: number; series: Record<string, number> }[];
-  const stacks = data.stacks as { key: string; label: string }[];
+  // group and stack labels are labels of the information model (types, states, enum options): in the user's language
+  const groups = (data.groups as { key: string; label: string; total: number; series: Record<string, number> }[])
+    .map((g) => ({ ...g, label: tm(g.label) }));
+  const stacks = (data.stacks as { key: string; label: string }[]).map((s) => ({ ...s, label: tm(s.label) }));
   if (!groups.length) return <Text c="dimmed" size="sm">{tx("No items match.")}</Text>;
   if (widget.chart === "donut" || widget.chart === "pie") {
     const cells = groups.map((g, i) => ({ name: g.label, value: g.total, color: PALETTE[i % PALETTE.length] }));
@@ -85,17 +96,24 @@ function ChartView({ widget, data }: { widget: ReportWidget; data: WidgetData })
   const series = stacks.length
     ? stacks.map((s, i) => ({ name: s.key, label: s.label, color: PALETTE[i % PALETTE.length] }))
     : [{ name: "total", label: tx("Items"), color: "indigo.6" }];
+  const horizontal = widget.chart === "horizontal";
   return (
-    <BarChart h={Math.max(200, widget.chart === "horizontal" ? groups.length * 34 + 40 : 240)} data={rows} dataKey="label"
-      series={series} type={stacks.length ? "stacked" : "default"} orientation={widget.chart === "horizontal" ? "vertical" : "horizontal"}
+    <BarChart h={Math.max(200, horizontal ? groups.length * 34 + 40 : 240)} data={rows} dataKey="label"
+      series={series} type={stacks.length ? "stacked" : "default"} orientation={horizontal ? "vertical" : "horizontal"}
+      yAxisProps={horizontal ? { width: axisWidth(groups.map((g) => g.label)), tickFormatter: (v: string) => cut(String(v)) } : undefined}
       withLegend={stacks.length > 0} tickLine="y" gridAxis="y" />
   );
 }
 
+/** Columns whose values are labels of the information model (and so are shown in the user's language). */
+const MODEL_COLUMNS = (c: string) => c === "type" || c === "state" || c.startsWith("field:");
+
 function TableView({ data }: { data: WidgetData }) {
+  const { model } = useProjectCtx();
   const columns = data.columns as string[];
   const rows = data.rows as Record<string, string>[];
-  const label = (c: string) => (c.startsWith("field:") ? c.slice(6) : c).replace(/_/g, " ");
+  const fieldLabel = (key: string) => model.config.item_types.flatMap((t) => t.fields).find((f) => f.key === key)?.label;
+  const label = (c: string) => (c.startsWith("field:") ? fieldLabel(c.slice(6)) ?? c.slice(6) : c).replace(/_/g, " ");
   return (
     <>
       <Table.ScrollContainer minWidth={400}>
@@ -106,7 +124,8 @@ function TableView({ data }: { data: WidgetData }) {
               <Table.Tr key={i}>
                 {columns.map((c) => (
                   <Table.Td key={c}>
-                    {c === "key" ? <ItemKey k={r[c]} /> : <Text size="sm">{c === "updated" ? fmtDate(r[c]) : r[c] ?? ""}</Text>}
+                    {c === "key" ? <ItemKey k={r[c]} />
+                      : <Text size="sm">{c === "updated" ? fmtDate(r[c]) : MODEL_COLUMNS(c) ? tm(r[c]) ?? "" : r[c] ?? ""}</Text>}
                   </Table.Td>
                 ))}
               </Table.Tr>

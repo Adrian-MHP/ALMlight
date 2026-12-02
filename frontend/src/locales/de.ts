@@ -1504,6 +1504,8 @@ export const de: Record<string, string> = {
   "never": "nie",
   "no dates": "keine Termine",
   "no lifecycle": "kein Lebenszyklus",
+  "not set": "nicht gesetzt",
+  "unassigned": "nicht zugewiesen",
   "no specification": "keine Spezifikation",
   "none": "keine",
   "not mapped: {unmapped}": "nicht zugeordnet: {unmapped}",

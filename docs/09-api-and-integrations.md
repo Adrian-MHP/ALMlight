@@ -238,7 +238,8 @@ attempts. Deliveries are logged per webhook.
 ## 9.8 Reports and KPIs
 
 Reports are lists of widgets evaluated on the server (`GET /projects/{k}/reports/{id}/data`, Excel:
-`/reports/{id}/export.xlsx`). BI tools (Power BI, Excel Power Query, Grafana JSON) can read the engineering KPIs directly:
+`/reports/{id}/export.xlsx`). KPI, chart and table widgets are computed with `COUNT` / `GROUP BY` / `ORDER BY … LIMIT`
+in the database; only a widget with a variant filter loads the matching items (without their rich text). BI tools (Power BI, Excel Power Query, Grafana JSON) can read the engineering KPIs directly:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" $ALM/projects/DEMO/kpis/reuse            # products per module, reuse rate

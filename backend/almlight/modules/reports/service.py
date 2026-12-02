@@ -7,14 +7,15 @@ information model) is returned as that widget's error and does not break the rep
 from __future__ import annotations
 
 import io
+import json
 import uuid
 from collections import defaultdict
 from datetime import timedelta
 from typing import Any
 
 from openpyxl import Workbook
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, func, select
+from sqlalchemy.orm import Session, defer
 
 from almlight.core.db import utcnow
 from almlight.core.errors import DomainError, Forbidden, NotFound, ValidationFailed
@@ -104,18 +105,37 @@ def delete_report(db: Session, project: Project, actor: User, report: Report) ->
 # --- item selection ------------------------------------------------------------------------------
 
 
-def select_items(db: Session, project: Project, f: ItemFilter) -> list[Item]:
+# What a widget never reads of an item: its rich text, the search vector built from it and the attachment list. On a
+# project with long descriptions (imported test reports: tens of kilobytes each) loading them made every widget read
+# the whole project's text and could exhaust the process's memory.
+_HEAVY = (defer(Item.description), defer(Item.search), defer(Item.attachments))
+
+
+def _statement(project: Project, f: ItemFilter) -> Select:
     for t in f.types:
         items_svc.item_type(project, t)
-    stmt = items_svc._filtered(project, items_svc.ItemQuery(
+    return items_svc._filtered(project, items_svc.ItemQuery(
         q=f.q, types=f.types or None, states=f.states or None, owner_id=f.owner, suspect=f.suspect,
         field_filters=f.fields or None))
-    items = list(db.execute(stmt.order_by(Item.type_key, Item.seq).limit(MAX_ITEMS)).scalars())
+
+
+def select_items(db: Session, project: Project, f: ItemFilter) -> list[Item]:
+    stmt = _statement(project, f)
+    items = list(db.execute(stmt.options(*_HEAVY).order_by(Item.type_key, Item.seq).limit(MAX_ITEMS)).scalars())
     if f.variant:
         variant = items_svc.get_item(db, project, f.variant)
         selection = variants_svc.selection_of(variant)
         items = [i for i in items if _applies(i.applicability, selection)]
     return items
+
+
+def count_items(db: Session, project: Project, f: ItemFilter) -> int:
+    """How many items the filter selects, counted in the database. A variant filter evaluates each item's
+    applicability expression, which only Python can, so it counts the loaded items."""
+    if f.variant:
+        return len(select_items(db, project, f))
+    stmt = _statement(project, f)
+    return db.execute(stmt.with_only_columns(func.count(Item.id)).order_by(None)).scalar_one()
 
 
 def _applies(expr: str | None, selection: set[str]) -> bool:
@@ -140,35 +160,122 @@ class _Labels:
 
     def group_value(self, item: Item, dim: str) -> tuple[str, str]:
         """(key, label) of an item along a dimension: state | type | owner | category | field:<key>."""
+        check_dimension(dim)
         if dim == "state":
-            wf = self.model.workflow_for(item.type_key)
-            st = wf.state(item.state) if wf else None
-            return (item.state or "-", st.label if st else (item.state or "no lifecycle"))
+            value: Any = item.state
+        elif dim == "owner":
+            value = item.owner_id
+        elif dim.startswith("field:"):
+            value = item.fields.get(dim[6:])
+        else:
+            value = None
+        return self.label(dim, item.type_key, value)
+
+    def label(self, dim: str, type_key: str, value: Any) -> tuple[str, str]:
+        """(key, label) of a value along a dimension, for an item of ``type_key`` — the one place both the
+        item-by-item and the database-grouped evaluation take their keys and labels from."""
+        if dim == "state":
+            wf = self.model.workflow_for(type_key)
+            st = wf.state(value) if wf else None
+            return (value or "-", st.label if st else (value or "no lifecycle"))
         if dim == "type":
-            t = self.model.item_type(item.type_key)
-            return (item.type_key, t.label if t else item.type_key)
+            t = self.model.item_type(type_key)
+            return (type_key, t.label if t else type_key)
         if dim == "category":
-            t = self.model.item_type(item.type_key)
+            t = self.model.item_type(type_key)
             return (t.category if t else "other", (t.category if t else "other").capitalize())
         if dim == "owner":
             if self._users is None:
                 self._users = {u.id: u.display_name for u in self.db.execute(select(User)).scalars()}
-            return (str(item.owner_id), self._users.get(item.owner_id, "unassigned"))
-        if dim.startswith("field:"):
-            key = dim[6:]
-            v = item.fields.get(key)
-            if v in (None, "", []):
-                return ("-", "not set")
-            if isinstance(v, list):
-                v = ", ".join(map(str, v))
-            t = self.model.item_type(item.type_key)
-            fdef = t.field(key) if t else None
-            if fdef and fdef.type == "enum":
-                return (str(v), next((o.label for o in fdef.options if o.key == v), str(v)))
-            if isinstance(v, bool):
-                return (str(v).lower(), "Yes" if v else "No")
-            return (str(v), str(v))
+            return (str(value), self._users.get(value, "unassigned"))
+        key = dim[6:]
+        v = value
+        if v in (None, "", []):
+            return ("-", "not set")
+        if isinstance(v, list):
+            v = ", ".join(map(str, v))
+        t = self.model.item_type(type_key)
+        fdef = t.field(key) if t else None
+        if fdef and fdef.type == "enum":
+            return (str(v), next((o.label for o in fdef.options if o.key == v), str(v)))
+        if isinstance(v, bool):
+            return (str(v).lower(), "Yes" if v else "No")
+        return (str(v), str(v))
+
+
+def check_dimension(dim: str) -> None:
+    if dim not in ("state", "type", "category", "owner") and not (dim.startswith("field:") and len(dim) > 6):
         raise ValidationFailed(f"Unknown grouping '{dim}' (use state, type, category, owner or field:<key>)")
+
+
+def _dimension_columns(dim: str) -> list[Any]:
+    """The columns a dimension groups by in the database (the item type is always grouped by besides: the labels of
+    states and enum options depend on it). A field is grouped by its JSON type and text, which ``_json_value`` turns
+    back into the value the item would hold."""
+    if dim == "state":
+        return [Item.state]
+    if dim == "owner":
+        return [Item.owner_id]
+    if dim.startswith("field:"):
+        v = Item.fields[dim[6:]]
+        return [func.jsonb_typeof(v), v.astext]
+    return []
+
+
+def _json_value(json_type: str | None, text: str | None) -> Any:
+    if json_type is None or json_type == "null" or text is None:
+        return None
+    if json_type == "boolean":
+        return text == "true"
+    if json_type == "number":
+        try:
+            return int(text)
+        except ValueError:
+            return float(text)
+    if json_type in ("array", "object"):
+        return json.loads(text)
+    return text
+
+
+def _grouped_counts(db: Session, project: Project, f: ItemFilter, dims: list[str],
+                    labels: _Labels) -> list[tuple[list[tuple[str, str]], int]]:
+    """Count the items per combination of the dimensions in the database: [([(key, label) per dim], count)]."""
+    cols_per_dim = [_dimension_columns(d) for d in dims]
+    cols = [Item.type_key, *[c for cs in cols_per_dim for c in cs]]
+    stmt = _statement(project, f).with_only_columns(*cols, func.count(Item.id)).group_by(*cols).order_by(None)
+    out = []
+    for row in db.execute(stmt).all():
+        type_key, n, pos, keys = row[0], row[-1], 1, []
+        for d, cs in zip(dims, cols_per_dim, strict=True):
+            part = row[pos:pos + len(cs)]
+            pos += len(cs)
+            value = _json_value(*part) if d.startswith("field:") else (part[0] if part else None)
+            keys.append(labels.label(d, type_key, value))
+        out.append((keys, n))
+    return out
+
+
+def _stack_order(project: Project, dim: str | None, stacks: dict[str, str]) -> list[tuple[str, str]]:
+    """Stack segments in a stable order (the order of an enum field's options, else by label), so that a series keeps
+    its colour from one evaluation to the next."""
+    if dim and dim.startswith("field:"):
+        options: list[str] = []
+        for t in project.model.item_types:
+            fdef = t.field(dim[6:])
+            if fdef and fdef.type == "enum":
+                options += [o.key for o in fdef.options if o.key not in options]
+        rank = {k: i for i, k in enumerate(options)}
+        return sorted(stacks.items(), key=lambda kv: (rank.get(kv[0], len(rank)), kv[0] == "-", kv[1].lower()))
+    return sorted(stacks.items(), key=lambda kv: (kv[0] == "-", kv[1].lower()))
+
+
+_TABLE_ORDER = {
+    "key": lambda: [Item.type_key, Item.seq],
+    "title": lambda: [func.lower(Item.title).collate("C"), Item.type_key, Item.seq],
+    "-updated": lambda: [Item.updated_at.desc(), Item.type_key, Item.seq],
+    "updated": lambda: [Item.updated_at, Item.type_key, Item.seq],
+    "state": lambda: [func.coalesce(Item.state, "").collate("C"), Item.seq, Item.type_key],
+}
 
 
 # --- evaluation ------------------------------------------------------------------------------------
@@ -185,43 +292,56 @@ def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> di
     if w.type == "markdown":
         return {"text": w.text}
     if w.type == "kpi":
-        base = select_items(db, project, w.filter)
+        base = count_items(db, project, w.filter)
         if w.metric == "count":
-            value = len(base)
-            return {"value": value, "unit": "", "target": w.target,
-                    "status": None if w.target is None else ("good" if value >= w.target else "bad")}
-        num_filter = _merge(w.filter, w.percent_of or ItemFilter())
-        num = len(select_items(db, project, num_filter))
-        pct = round(100 * num / len(base)) if base else 0
-        return {"value": pct, "unit": "%", "numerator": num, "denominator": len(base), "target": w.target,
+            return {"value": base, "unit": "", "target": w.target,
+                    "status": None if w.target is None else ("good" if base >= w.target else "bad")}
+        num = count_items(db, project, _merge(w.filter, w.percent_of or ItemFilter()))
+        pct = round(100 * num / base) if base else 0
+        return {"value": pct, "unit": "%", "numerator": num, "denominator": base, "target": w.target,
                 "status": None if w.target is None else ("good" if pct >= w.target else "bad")}
     if w.type == "chart":
         labels = _Labels(db, project)
-        items = select_items(db, project, w.filter)
+        dims = [w.group_by, *([w.stack_by] if w.stack_by else [])]
+        for d in dims:
+            check_dimension(d)
+        if w.filter.variant:  # applicability is evaluated per item
+            counted = [([labels.group_value(it, d) for d in dims], 1) for it in select_items(db, project, w.filter)]
+        else:
+            counted = _grouped_counts(db, project, w.filter, dims, labels)
         groups: dict[str, dict[str, Any]] = {}
         stacks: dict[str, str] = {}
-        for it in items:
-            gk, gl = labels.group_value(it, w.group_by)
+        total = 0
+        for keys, n in counted:
+            total += n
+            (gk, gl) = keys[0]
             g = groups.setdefault(gk, {"key": gk, "label": gl, "total": 0, "series": defaultdict(int)})
-            g["total"] += 1
+            g["total"] += n
             if w.stack_by:
-                sk, sl = labels.group_value(it, w.stack_by)
+                sk, sl = keys[1]
                 stacks[sk] = sl
-                g["series"][sk] += 1
-        data = sorted(groups.values(), key=lambda g: -g["total"])
-        return {"group_by": w.group_by, "stack_by": w.stack_by, "chart": w.chart, "total": len(items),
+                g["series"][sk] += n
+        data = sorted(groups.values(), key=lambda g: (-g["total"], g["key"] == "-", g["label"].lower()))
+        return {"group_by": w.group_by, "stack_by": w.stack_by, "chart": w.chart, "total": total,
                 "groups": [{"key": g["key"], "label": g["label"], "total": g["total"], "series": dict(g["series"])}
                            for g in data],
-                "stacks": [{"key": k, "label": v} for k, v in stacks.items()]}
+                "stacks": [{"key": k, "label": v} for k, v in _stack_order(project, w.stack_by, stacks)]}
     if w.type == "table":
-        items = select_items(db, project, w.filter)
-        order = {"key": lambda i: (i.type_key, i.seq), "title": lambda i: i.title.lower(),
-                 "-updated": lambda i: -i.updated_at.timestamp(), "updated": lambda i: i.updated_at.timestamp(),
-                 "state": lambda i: (i.state or "", i.seq)}
-        items.sort(key=order.get(w.sort, order["key"]))
+        if w.filter.variant:  # applicability is evaluated per item: select, then sort and cut in Python
+            selected = select_items(db, project, w.filter)
+            order = {"key": lambda i: (i.type_key, i.seq), "title": lambda i: i.title.lower(),
+                     "-updated": lambda i: -i.updated_at.timestamp(), "updated": lambda i: i.updated_at.timestamp(),
+                     "state": lambda i: (i.state or "", i.seq)}
+            selected.sort(key=order.get(w.sort, order["key"]))
+            items, total = selected[: w.limit], len(selected)
+        else:
+            stmt = _statement(project, w.filter).options(*_HEAVY)
+            items = list(db.execute(stmt.order_by(*_TABLE_ORDER.get(w.sort, _TABLE_ORDER["key"])())
+                                    .limit(w.limit)).scalars())
+            total = count_items(db, project, w.filter)
         labels = _Labels(db, project)
         rows = []
-        for it in items[: w.limit]:
+        for it in items:
             row: dict[str, Any] = {}
             for col in w.columns:
                 if col == "key":
@@ -245,7 +365,7 @@ def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> di
                 else:
                     raise ValidationFailed(f"Unknown column '{col}'")
             rows.append(row)
-        return {"columns": w.columns, "rows": rows, "total": len(items)}
+        return {"columns": w.columns, "rows": rows, "total": total}
     if w.type == "trend":
         return _trend(db, project, w)
     if w.type == "coverage":

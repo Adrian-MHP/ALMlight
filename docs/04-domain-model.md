@@ -165,7 +165,11 @@ write new versions through the normal lifecycle rules and move the merge base fo
 A **report** belongs to a project, is shared or private, and holds an ordered list of widgets (KPI, chart, table,
 trend, coverage, matrix, maturity, text, and the KPIs reuse rate, change lead time, re-test effort and module/variant
 ratio). Widgets select items with the same filters as the item list (types, states, fields, text, owner, suspect,
-variant) and are evaluated on demand (see ADR-0014).
+variant) and are evaluated on demand (see ADR-0014). KPI, chart and table widgets count, group, sort and cut in the
+database (0.13.1): they never load an item's description, so a report over tens of thousands of items with long rich
+text stays fast and bounded in memory. A **variant** filter needs each item's applicability expression and therefore
+evaluates item by item; it gives the same numbers. Stacked chart segments follow the order of an enum field's
+options (else their labels), so a series keeps its colour between evaluations.
 
 ## 4.12 Document history, comments and collections
 

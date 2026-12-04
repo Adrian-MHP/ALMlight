@@ -1637,6 +1637,7 @@ export const de: Record<string, string> = {
   "{overloaded} overloaded person-week(s) — open a red cell to see the tasks, or level the resources.": "{overloaded} überlastete Personenwoche(n) — öffnen Sie eine rote Zelle, um die Aufgaben zu sehen, oder gleichen Sie die Ressourcen ab.",
   "{planned} / {capacity} h planned · {actual} h recorded": "{planned} / {capacity} h geplant · {actual} h erfasst",
   "{rows_covered_pct}% of rows have at least one link": "{rows_covered_pct} % der Zeilen haben mindestens eine Verknüpfung",
+  "Shows the first {rows} of {total_rows} rows and {cols} of {total_cols} columns: a larger matrix cannot be displayed.": "Zeigt die ersten {rows} von {total_rows} Zeilen und {cols} von {total_cols} Spalten: eine größere Matrix lässt sich nicht anzeigen.",
   "{selectionCount} selected": "{selectionCount} ausgewählt",
   "{shown} of {total} items": "{shown} von {total} Objekten",
   "{size} bytes": "{size} Bytes",

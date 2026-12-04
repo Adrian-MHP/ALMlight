@@ -15,7 +15,7 @@ from typing import Any
 
 from openpyxl import Workbook
 from sqlalchemy import Select, func, select
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session
 
 from almlight.core.db import utcnow
 from almlight.core.errors import DomainError, Forbidden, NotFound, ValidationFailed
@@ -23,8 +23,8 @@ from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
 from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items import service as items_svc
-from almlight.modules.items.models import Item, ItemVersion
-from almlight.modules.links.models import Link
+from almlight.modules.items.models import DEFER_HEAVY, Item, ItemVersion
+from almlight.modules.links import service as links_svc
 from almlight.modules.projects.access import Viewer, has_role
 from almlight.modules.projects.models import Project
 from almlight.modules.reports import kpis
@@ -105,10 +105,8 @@ def delete_report(db: Session, project: Project, actor: User, report: Report) ->
 # --- item selection ------------------------------------------------------------------------------
 
 
-# What a widget never reads of an item: its rich text, the search vector built from it and the attachment list. On a
-# project with long descriptions (imported test reports: tens of kilobytes each) loading them made every widget read
-# the whole project's text and could exhaust the process's memory.
-_HEAVY = (defer(Item.description), defer(Item.search), defer(Item.attachments))
+# What a widget never reads of an item (see DEFER_HEAVY).
+_HEAVY = DEFER_HEAVY
 
 
 def _statement(project: Project, f: ItemFilter) -> Select:
@@ -462,22 +460,7 @@ def _trend(db: Session, project: Project, w: Widget) -> dict[str, Any]:
 def _matrix(db: Session, project: Project, rows_type: str, cols_type: str) -> dict[str, Any]:
     for t in (rows_type, cols_type):
         items_svc.item_type(project, t)
-    row_items = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == rows_type,
-                                              Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
-    col_items = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == cols_type,
-                                              Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
-    rid, cid = {i.id for i in row_items}, {i.id for i in col_items}
-    cells = []
-    if rid and cid:
-        between = ((Link.source_id.in_(rid) & Link.target_id.in_(cid))
-                   | (Link.source_id.in_(cid) & Link.target_id.in_(rid)))
-        for link in db.execute(select(Link).where(Link.deleted_at.is_(None), between)).scalars():
-            r, c = (link.source_id, link.target_id) if link.source_id in rid else (link.target_id, link.source_id)
-            cells.append({"row": str(r), "col": str(c), "type": link.type_key, "suspect": link.suspect})
-    covered = {c["row"] for c in cells}
-    return {"rows": [{"id": str(i.id), "key": i.key, "title": i.title} for i in row_items],
-            "cols": [{"id": str(i.id), "key": i.key, "title": i.title} for i in col_items], "cells": cells,
-            "rows_covered_pct": round(100 * len(covered) / len(row_items)) if row_items else 0}
+    return links_svc.matrix(db, project, rows_type, cols_type)
 
 
 # --- export ------------------------------------------------------------------------------------------

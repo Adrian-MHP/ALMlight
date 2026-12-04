@@ -216,7 +216,8 @@ export function useMaturity(key: string, variant?: string | null) {
 
 export function useTraceMatrix(key: string, rows: string | null, cols: string | null) {
   return useQuery<{ rows: { id: string; key: string; title: string }[]; cols: { id: string; key: string; title: string }[];
-    cells: { row: string; col: string; type: string; suspect: boolean }[] }>({
+    cells: { row: string; col: string; type: string; suspect: boolean }[];
+    total_rows: number; total_cols: number; truncated: boolean; rows_covered_pct: number }>({
     queryKey: pk(key, "matrix", rows, cols),
     queryFn: () => api.get(`/projects/${key}/trace-matrix${qs({ rows: rows ?? "", cols: cols ?? "" })}`),
     enabled: !!rows && !!cols,

@@ -3,6 +3,7 @@ import { Alert, Badge, Group, Progress, SimpleGrid, Stack, Table, Text, Tooltip 
 import { Link } from "react-router-dom";
 import type { ReportWidget, WidgetData } from "@/api/types";
 import { Markdown } from "@/components/Markdown";
+import { MatrixCut } from "@/components/MatrixCut";
 import { fmtDate } from "@/lib/format";
 import { useProjectCtx } from "../ProjectLayout";
 import { tm, tx } from "@/lib/i18n";
@@ -182,6 +183,7 @@ function MatrixView({ data }: { data: WidgetData }) {
   return (
     <>
       <Text size="xs" c="dimmed" mb={4}>{tx("{rows_covered_pct}% of rows have at least one link", { rows_covered_pct: data.rows_covered_pct })}</Text>
+      {Boolean(data.truncated) && <MatrixCut rows={rows.length} cols={cols.length} totalRows={data.total_rows as number} totalCols={data.total_cols as number} />}
       <Table.ScrollContainer minWidth={300}>
         <Table withColumnBorders>
           <Table.Thead><Table.Tr><Table.Th />{cols.map((c) => <Table.Th key={c.id} className="matrix-cell"><Tooltip label={c.title}><span className="item-key" style={{ writingMode: "vertical-rl" }}>{c.key}</span></Tooltip></Table.Th>)}</Table.Tr></Table.Thead>

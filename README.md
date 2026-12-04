@@ -305,7 +305,10 @@ a report of 17 widgets went from 31 s to 0.6 s, and six reports opened at once t
 where before two at once exhausted its memory and restarted it. Variant-filtered
 widgets keep the item-by-item path and give the same numbers; stacked segments follow the enum option order.
 Horizontal report charts size their label axis to the labels (long ones cut with "…", whole in the tooltip), and
-chart and table values that are model labels show in the user's language. No database migration. Version 0.13.0: **regression testing across runs and releases** — a test run is built from the outcome of earlier
+chart and table values that are model labels show in the user's language. Coverage, verification status and the CI
+import's test case index read test cases without their rich text (one coverage of some 5,000 requirements verified by 12,000
+imported reports would have moved 8.6 GB), and a traceability matrix is cut at 300 rows and 150 columns with a notice
+instead of rendering millions of cells. No database migration. Version 0.13.0: **regression testing across runs and releases** — a test run is built from the outcome of earlier
 runs (named, or every run planned into a release and its sub-releases, filtered by result such as failed or blocked; the
 cases enter at the current version), the same test cases are added to up to 20 runs in one action with a per-run report,
 a test case has a **test history** tab with every result across runs and releases, and a release shows a **verification

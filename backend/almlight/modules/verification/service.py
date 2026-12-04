@@ -37,7 +37,7 @@ from almlight.modules.baselines.models import Baseline
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import ensure_editable, state_def
-from almlight.modules.items.models import Item, ItemVersion
+from almlight.modules.items.models import DEFER_HEAVY, Item, ItemVersion
 from almlight.modules.links.models import Link
 from almlight.modules.projects.access import SYSTEM_READER, Viewer, may_read, redacted_ref
 from almlight.modules.projects.models import Project
@@ -446,8 +446,9 @@ class _CaseIndex:
     @classmethod
     def load(cls, db: Session, project: Project) -> _CaseIndex:
         types = project.model.semantics.test_case_types
-        tcs = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key.in_(types),
-                                            Item.deleted_at.is_(None))).scalars().all()
+        tcs = db.execute(select(Item).options(*DEFER_HEAVY).where(Item.project_id == project.id,
+                                                                  Item.type_key.in_(types),
+                                                                  Item.deleted_at.is_(None))).scalars().all()
         return cls(list(tcs))
 
     def _lookup(self, candidate: str) -> tuple[Item | None, bool]:
@@ -728,7 +729,7 @@ def verification_status(db: Session, project: Project, targets: list[Item], vari
     if not targets or not types:
         return status
     rows = db.execute(
-        select(Link, Item).join(Item, Item.id == Link.source_id)
+        select(Link, Item).join(Item, Item.id == Link.source_id).options(*DEFER_HEAVY)
         .where(Link.target_id.in_(status.keys()), Link.type_key.in_(types), Link.deleted_at.is_(None),
                Item.deleted_at.is_(None))
     ).all()
@@ -767,7 +768,8 @@ def coverage(db: Session, project: Project, type_key: str, variant: str | None =
              viewer: Viewer) -> dict[str, Any]:
     """Coverage of one item type: refinement, allocation and verification per item."""
     reqs = db.execute(
-        select(Item).where(Item.project_id == project.id, Item.type_key == type_key, Item.deleted_at.is_(None))
+        select(Item).options(*DEFER_HEAVY)
+        .where(Item.project_id == project.id, Item.type_key == type_key, Item.deleted_at.is_(None))
         .order_by(Item.seq)
     ).scalars().all()
     ids = [r.id for r in reqs]

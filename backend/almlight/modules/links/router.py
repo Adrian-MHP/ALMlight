@@ -226,27 +226,9 @@ def suspects(project_key: str, user: User = Depends(current_user), db: Session =
 @router.get("/trace-matrix")
 def trace_matrix(project_key: str, rows: str, cols: str, link_type: str | None = None,
                  user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Traceability matrix between two item types (links in either direction)."""
+    """Traceability matrix between two item types (links in either direction), cut at
+    ``service.MATRIX_MAX_ROWS`` x ``service.MATRIX_MAX_COLS`` (``truncated``, ``total_rows``, ``total_cols``)."""
     project = get_project(db, project_key, user)
     for t in (rows, cols):
         items_svc.item_type(project, t)
-    row_items = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == rows,
-                                              Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
-    col_items = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == cols,
-                                              Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
-    rid = {i.id for i in row_items}
-    cid = {i.id for i in col_items}
-    stmt = select(Link).where(Link.deleted_at.is_(None),
-                              ((Link.source_id.in_(rid)) & (Link.target_id.in_(cid)))
-                              | ((Link.source_id.in_(cid)) & (Link.target_id.in_(rid))))
-    if link_type:
-        stmt = stmt.where(Link.type_key == link_type)
-    cells = []
-    for link in db.execute(stmt).scalars():
-        r, c = (link.source_id, link.target_id) if link.source_id in rid else (link.target_id, link.source_id)
-        cells.append({"row": str(r), "col": str(c), "type": link.type_key, "suspect": link.suspect})
-    return {
-        "rows": [{"id": str(i.id), "key": i.key, "title": i.title} for i in row_items],
-        "cols": [{"id": str(i.id), "key": i.key, "title": i.title} for i in col_items],
-        "cells": cells,
-    }
+    return service.matrix(db, project, rows, cols, link_type)

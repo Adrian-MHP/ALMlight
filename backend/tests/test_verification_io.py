@@ -70,6 +70,48 @@ def test_junit_import(team, project):
            expect=422)
 
 
+def test_status_reads_leave_the_texts_in_the_database(team, project, db):
+    """Verification status, coverage and the CI import's test case index read many test cases: their descriptions and
+    search vectors (tens of kilobytes each for imported test reports) must stay deferred, or a large project's reads
+    move gigabytes. A deferred column still loads when read, so behaviour is unchanged (the other tests here)."""
+    from sqlalchemy import event, inspect, select
+
+    from almlight.modules.items.models import Item
+    from almlight.modules.projects.access import SYSTEM_READER
+    from almlight.modules.projects.models import Project
+    from almlight.modules.verification import service
+
+    c = team["contributor"]
+    req, tc1, tc2 = _verified_setup(c, project)
+    c.patch(f"/projects/{project}/items/{tc1['key']}", {"description": "A long test report. " * 200})
+    proj = db.execute(select(Project).where(Project.key == project)).scalar_one()
+    loaded: list[Item] = []  # every item the reads below load (the session's identity map holds them only weakly)
+
+    def collect(target, _context):
+        loaded.append(target)
+
+    def unloaded(key: str) -> set[str]:
+        return inspect(next(i for i in loaded if i.key == key)).unloaded
+
+    event.listen(Item, "load", collect)
+    try:
+        index = service._CaseIndex.load(db, proj)
+        assert {"description", "search", "attachments"} <= unloaded(tc1["key"])
+        assert index.by_key[tc1["key"]].description.startswith("<p>A long test report.")  # still readable on demand
+        db.expunge_all()
+        loaded.clear()
+        target = db.execute(select(Item).where(Item.project_id == proj.id, Item.key == req["key"])).scalar_one()
+        status = service.verification_status(db, proj, [target], viewer=SYSTEM_READER)[target.id]
+        assert {t["key"] for t in status["tests"]} == {tc1["key"], tc2["key"]}
+        assert {"description", "search"} <= unloaded(tc2["key"])
+        db.expunge_all()
+        loaded.clear()
+        cov = service.coverage(db, proj, "system_requirement", viewer=SYSTEM_READER)
+        assert cov["rows"][0]["verified_by"] == 2 and {"description", "search"} <= unloaded(req["key"])
+    finally:
+        event.remove(Item, "load", collect)
+
+
 def _export(c, project, run_key):
     res = c.get(f"/projects/{project}/test-runs/{run_key}/export-junit")
     return res, ET.fromstring(res.content)

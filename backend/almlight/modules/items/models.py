@@ -26,7 +26,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, defer, mapped_column
 
 from almlight.core.db import Base, created_at_col, utcnow, uuid_pk
 
@@ -80,6 +80,13 @@ class Item(Base):
     @property
     def version_label(self) -> str:
         return f"{self.revision}.{self.iteration}"
+
+
+# Loader options for reads that never look at an item's rich text: the text, the search vector built from it and the
+# attachment list stay in the database (``select(Item).options(*DEFER_HEAVY)``). Imported test reports carry tens of
+# kilobytes of text each; a read over thousands of them (a report widget, a coverage, a CI import's test case index)
+# otherwise moved gigabytes and could exhaust the process's memory. A deferred column still loads when it is read.
+DEFER_HEAVY = (defer(Item.description), defer(Item.search), defer(Item.attachments))
 
 
 class ItemVersion(Base):

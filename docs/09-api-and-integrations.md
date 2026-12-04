@@ -239,7 +239,11 @@ attempts. Deliveries are logged per webhook.
 
 Reports are lists of widgets evaluated on the server (`GET /projects/{k}/reports/{id}/data`, Excel:
 `/reports/{id}/export.xlsx`). KPI, chart and table widgets are computed with `COUNT` / `GROUP BY` / `ORDER BY … LIMIT`
-in the database; only a widget with a variant filter loads the matching items (without their rich text). BI tools (Power BI, Excel Power Query, Grafana JSON) can read the engineering KPIs directly:
+in the database; only a widget with a variant filter loads the matching items (without their rich text). A
+traceability matrix (`GET /projects/{k}/trace-matrix?rows=…&cols=…[&link_type=…]`, and the `matrix` widget) holds at
+most 300 rows and 150 columns in document order and says when it is cut (`truncated`, `total_rows`, `total_cols`);
+`rows_covered_pct` counts every row of the type. Coverage, verification status and the CI import's test case index
+read test cases without their rich text (0.13.1). BI tools (Power BI, Excel Power Query, Grafana JSON) can read the engineering KPIs directly:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" $ALM/projects/DEMO/kpis/reuse            # products per module, reuse rate

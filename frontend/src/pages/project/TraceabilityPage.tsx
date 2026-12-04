@@ -6,6 +6,7 @@ import { api } from "@/api/client";
 import { useCoverage, useFeatureModel, useProjectMutation, useSuspects, useTraceMatrix } from "@/api/hooks";
 import { ItemLink, RedactedItem, VerificationBadge } from "@/components/badges";
 import { isRedacted } from "@/api/types";
+import { MatrixCut } from "@/components/MatrixCut";
 import { PageHeader } from "@/components/PageHeader";
 import { fmtRelative } from "@/lib/format";
 import { useProjectCtx } from "./ProjectLayout";
@@ -99,6 +100,7 @@ function MatrixView() {
         <Select label={tx("Rows")} data={types} value={rows} onChange={setRows} searchable />
         <Select label={tx("Columns")} data={types} value={cols} onChange={setCols} searchable />
       </Group>
+      {data?.truncated && <MatrixCut rows={data.rows.length} cols={data.cols.length} totalRows={data.total_rows} totalCols={data.total_cols} />}
       {data && (
         <Card withBorder padding={0}>
           <Table.ScrollContainer minWidth={400}>

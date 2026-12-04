@@ -94,6 +94,34 @@ def test_trace_matrix(team, project):
     _link(c, project, "verifies", t1["key"], s1["key"])
     m = c.get(f"/projects/{project}/trace-matrix?rows=system_requirement&cols=test_case")
     assert len(m["rows"]) == 2 and len(m["cols"]) == 1 and len(m["cells"]) == 1
+    assert (m["total_rows"], m["total_cols"], m["truncated"], m["rows_covered_pct"]) == (2, 1, False, 50)
+
+
+def test_trace_matrix_is_cut_at_its_limits(team, project, monkeypatch):
+    from almlight.modules.links import service as links_svc
+
+    monkeypatch.setattr(links_svc, "MATRIX_MAX_ROWS", 2)
+    monkeypatch.setattr(links_svc, "MATRIX_MAX_COLS", 1)
+    c, p = team["contributor"], f"/projects/{project}"
+    r1, r2, r3 = (new_item(c, project, "system_requirement", f"R{i}") for i in (1, 2, 3))
+    t1, t2 = (new_item(c, project, "test_case", f"T{i}") for i in (1, 2))
+    _link(c, project, "verifies", t1["key"], r1["key"])
+    _link(c, project, "verifies", t2["key"], r3["key"])  # row and column both beyond the limits
+    m = c.get(f"{p}/trace-matrix?rows=system_requirement&cols=test_case")
+    assert [r["key"] for r in m["rows"]] == [r1["key"], r2["key"]] and [x["key"] for x in m["cols"]] == [t1["key"]]
+    assert (m["total_rows"], m["total_cols"], m["truncated"]) == (3, 2, True)
+    assert [(x["row"], x["col"]) for x in m["cells"]] == [(m["rows"][0]["id"], m["cols"][0]["id"])]
+    assert m["rows_covered_pct"] == 67  # every row counts, also R3 that is cut off (1 of the 2 shown would be 50)
+    widget = c.post(f"{p}/reports/preview-widget", {"id": "w", "type": "matrix", "rows": "system_requirement",
+                                                    "cols": "test_case"})  # the report widget is cut the same way
+    assert (len(widget["rows"]), len(widget["cols"]), widget["truncated"], widget["rows_covered_pct"]) == (2, 1, True, 67)
+    # negative: another link type shows no cells and covers nothing; deleted items count nowhere
+    other = c.get(f"{p}/trace-matrix?rows=system_requirement&cols=test_case&link_type=relates_to")
+    assert other["cells"] == [] and other["rows_covered_pct"] == 0
+    team["manager"].delete(f"{p}/items/{r3['key']}")
+    team["manager"].delete(f"{p}/items/{t2['key']}")
+    m = c.get(f"{p}/trace-matrix?rows=system_requirement&cols=test_case")
+    assert (m["total_rows"], m["total_cols"], m["truncated"], m["rows_covered_pct"]) == (2, 1, False, 50)
 
 
 def test_cross_project_link_requires_access(team, project, admin, make_user):

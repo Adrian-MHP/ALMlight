@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, union, update
 from sqlalchemy.orm import Session
 
 from almlight.core.db import utcnow
@@ -17,7 +17,7 @@ from almlight.modules.identity.models import User
 from almlight.modules.integrations.outbox import emit
 from almlight.modules.items.fields import normalize_fields
 from almlight.modules.items.lifecycle import is_frozen
-from almlight.modules.items.models import Item
+from almlight.modules.items.models import DEFER_HEAVY, Item
 from almlight.modules.links.models import Link
 from almlight.modules.projects.access import Viewer, has_role, may_read
 from almlight.modules.projects.metamodel import LinkTypeDef
@@ -463,3 +463,54 @@ def impact_analysis(db: Session, project: Project, item: Item, max_depth: int = 
     result.sort(key=lambda r: (r["depth"], r["item"] is None, r["item"].type_key if r["item"] else "",
                                r["item"].key if r["item"] else ""))
     return result
+
+
+# --- traceability matrix ---------------------------------------------------------------------------------------------
+
+# A matrix is read on a screen: beyond these sizes it is cut (``truncated``), never sent whole. Two large types of an
+# imported project (thousands of requirements x thousands of test reports) made millions of cells that froze the
+# browser.
+MATRIX_MAX_ROWS = 300
+MATRIX_MAX_COLS = 150
+
+
+def matrix(db: Session, project: Project, rows_type: str, cols_type: str, link_type: str | None = None,
+           ) -> dict[str, Any]:
+    """Links between two item types, in either direction: the first ``MATRIX_MAX_ROWS`` rows and ``MATRIX_MAX_COLS``
+    columns in document order, the links among them, and how many items the types hold. A link counts for its source
+    when the source is a row, else for its target. ``rows_covered_pct``, the share of rows with at least one link to an
+    item of the column type, counts every row, also those cut off."""
+
+    def of_type(type_key: str) -> tuple[Any, ...]:  # the live items of one type of this project
+        return Item.project_id == project.id, Item.type_key == type_key, Item.deleted_at.is_(None)
+
+    def shown(type_key: str, limit: int) -> list[Item]:
+        return list(db.execute(select(Item).options(*DEFER_HEAVY).where(*of_type(type_key)).order_by(Item.seq)
+                               .limit(limit)).scalars())
+
+    live = [Link.deleted_at.is_(None), *([Link.type_key == link_type] if link_type else [])]
+    row_items, col_items = shown(rows_type, MATRIX_MAX_ROWS), shown(cols_type, MATRIX_MAX_COLS)
+    total_rows = db.scalar(select(func.count()).select_from(Item).where(*of_type(rows_type))) or 0
+    total_cols = db.scalar(select(func.count()).select_from(Item).where(*of_type(cols_type))) or 0
+    rid, cid = {i.id for i in row_items}, {i.id for i in col_items}
+    cells = []
+    if rid and cid:
+        between = ((Link.source_id.in_(rid) & Link.target_id.in_(cid))
+                   | (Link.source_id.in_(cid) & Link.target_id.in_(rid)))
+        for link in db.execute(select(Link).where(*live, between)).scalars():
+            r, c = (link.source_id, link.target_id) if link.source_id in rid else (link.target_id, link.source_id)
+            cells.append({"row": str(r), "col": str(c), "type": link.type_key, "suspect": link.suspect})
+    rows_q, cols_q = select(Item.id).where(*of_type(rows_type)), select(Item.id).where(*of_type(cols_type))
+    as_source = select(Link.source_id.label("row")).where(*live, Link.source_id.in_(rows_q),
+                                                          Link.target_id.in_(cols_q))
+    as_target = select(Link.target_id.label("row")).where(*live, Link.target_id.in_(rows_q),
+                                                          Link.source_id.in_(cols_q), Link.source_id.not_in(rows_q))
+    linked = union(as_source, as_target).subquery()
+    covered = db.scalar(select(func.count(func.distinct(linked.c.row)))) or 0
+    return {
+        "rows": [{"id": str(i.id), "key": i.key, "title": i.title} for i in row_items],
+        "cols": [{"id": str(i.id), "key": i.key, "title": i.title} for i in col_items],
+        "cells": cells, "total_rows": total_rows, "total_cols": total_cols,
+        "truncated": total_rows > len(row_items) or total_cols > len(col_items),
+        "rows_covered_pct": round(100 * covered / total_rows) if total_rows else 0,
+    }

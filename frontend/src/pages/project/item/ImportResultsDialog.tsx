@@ -29,6 +29,7 @@ export function warningText(code: string, gap?: GapNote): string {
     case "run_not_verified": return tx("The file carries no run identity (CSV or hand-made workbook), so it could not be checked against this run.");
     case "no_origin": return tx("The file has no export fingerprint: results already in the run are compared with the file directly.");
     case "steps_ignored": return tx("Step rows of test cases without a row in the results were ignored.");
+    case "hidden_line_skipped": return tx("Lines of items the exporting person could not read were skipped; the structure below them is not part of the file.");
     case "steps_column_missing": return tx("The file has no step columns: the steps are left untouched.");
     case "result_contradicts_steps": return tx("The result contradicts the step results.");
     default: return code;

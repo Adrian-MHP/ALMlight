@@ -53,29 +53,62 @@ class Model:
     note: str | None = None
 
 
-_OLLAMA_CACHE: dict[str, Any] = {"at": 0.0, "models": []}
+_OLLAMA_CACHE: dict[str, Any] = {"at": 0.0, "models": [], "ok": True}   # models: the tags as the server lists them
+
+# Ollama can proxy a tag to a cloud service: such a tag ends in "-cloud" or ":cloud" and the listing names the
+# remote host or model. Everything sent to it leaves the machine, whatever the server's own address is.
+CLOUD_SUFFIXES = ("-cloud", ":cloud")
+CLOUD_NOTE = "is proxied to a cloud service by the model server"
+SERVER_NOTE = "runs on the configured model server"
+UNVERIFIED_NOTE = "is not listed by the model server, so where it runs is not known"
+TAGS_TTL = 30.0         # seconds a listing is kept
+TAGS_FAILED_TTL = 5.0   # a failed listing is asked again sooner
+
+
+def is_cloud_tag(name: str, listed: dict[str, Any] | None = None) -> bool:
+    """Whether an Ollama tag is a cloud-proxied one: by its name, or by what ``/api/tags`` says about it."""
+    if name.strip().lower().endswith(CLOUD_SUFFIXES):
+        return True
+    return bool(listed and (listed.get("remote_host") or listed.get("remote_model")))
 
 
 def _ollama_models() -> list[Model]:
     """What the Ollama server has. Asked at most every half minute and never for long, so a server that is off
-    does not slow the panel down."""
+    does not slow the panel down.
+
+    A model counts as *local* (what ``semantics.local_models_only`` allows) only when the installation says its Ollama
+    server is inside its own trust boundary (``ALMLIGHT_OLLAMA_LOCAL``, default true), the tag is not a cloud-proxied
+    one **and the server itself listed it**. A tag the installation names (``ALMLIGHT_OLLAMA_MODELS``) that the server
+    does not list — because it is unreachable, or does not have the tag — is still offered, but fails closed: nothing
+    says where it runs (an alias of a cloud tag looks like any other name), so it is not local."""
     s = get_settings()
     if not s.ollama_url:
         return []
     allowed = [m.strip() for m in (s.ollama_models or "").split(",") if m.strip()]
-    if time.monotonic() - _OLLAMA_CACHE["at"] < 30:
+    ttl = TAGS_TTL if _OLLAMA_CACHE.get("ok", True) else TAGS_FAILED_TTL
+    if time.monotonic() - _OLLAMA_CACHE["at"] < ttl:
         tags = _OLLAMA_CACHE["models"]
     else:
         try:
             resp = httpx.get(f"{s.ollama_url.rstrip('/')}/api/tags", timeout=httpx.Timeout(4.0, connect=2.0))
-            tags = [m.get("name") for m in (resp.json() or {}).get("models", []) if m.get("name")]
-        except (httpx.HTTPError, ValueError) as exc:
-            log.info("assistant: the local model server is not reachable: %s", exc)
-            tags = []
-        _OLLAMA_CACHE.update(at=time.monotonic(), models=tags)
-    names = [t for t in tags if not allowed or t in allowed] or allowed
-    return [Model(id=f"ollama:{t}", label=t, provider="ollama", name=t, local=True,
-                  note="runs on this machine") for t in names]
+            resp.raise_for_status()
+            tags = [m for m in (resp.json() or {}).get("models", []) if isinstance(m, dict) and m.get("name")]
+            ok = True
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            log.info("assistant: the model server is not reachable: %s", exc)
+            tags, ok = [], False
+        _OLLAMA_CACHE.update(at=time.monotonic(), models=tags, ok=ok)
+    listed = {t["name"]: t for t in tags if isinstance(t, dict) and t.get("name")}
+    listed |= {t: {"name": t} for t in tags if isinstance(t, str)}  # a plain list of names
+    names = [t for t in listed if not allowed or t in allowed] or allowed
+    out = []
+    for t in names:
+        cloud = is_cloud_tag(t, listed.get(t))
+        verified = t in listed
+        out.append(Model(id=f"ollama:{t}", label=t, provider="ollama", name=t,
+                         local=s.ollama_local and verified and not cloud,
+                         note=CLOUD_NOTE if cloud else SERVER_NOTE if verified else UNVERIFIED_NOTE))
+    return out
 
 
 def models() -> list[Model]:
@@ -137,6 +170,9 @@ def _adapt(error: dict[str, Any], quirks: dict[str, Any]) -> str | None:
     if "temperature" in text and not quirks.get("no_temperature"):
         quirks["no_temperature"] = True  # some models accept the default temperature only
         return "without temperature"
+    if "response_format" in text and not quirks.get("no_json_mode"):
+        quirks["no_json_mode"] = True  # a deployment without JSON mode: the prompt asks for JSON, the caller checks
+        return "without JSON mode"
     return None
 
 
@@ -155,7 +191,7 @@ def _parse_arguments(raw: Any) -> dict[str, Any]:
 
 
 def _chat_request(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, temperature: float,
-                  quirks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+                  quirks: dict[str, Any], json_object: bool = False) -> tuple[str, dict[str, Any]]:
     s = get_settings()
     url = (f"{(s.azure_openai_endpoint or '').rstrip('/')}/openai/deployments/{s.azure_openai_deployment}"
            f"/chat/completions?api-version={s.azure_openai_api_version}")
@@ -164,6 +200,8 @@ def _chat_request(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | 
         body["temperature"] = temperature
     if quirks.get("reasoning_effort"):
         body["reasoning_effort"] = quirks["reasoning_effort"]
+    if json_object and not quirks.get("no_json_mode"):
+        body["response_format"] = {"type": "json_object"}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -203,7 +241,7 @@ def _responses_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _responses_request(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None,
-                       quirks: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+                       quirks: dict[str, Any], json_object: bool = False) -> tuple[str, dict[str, Any]]:
     s = get_settings()
     url = (f"{(s.azure_openai_endpoint or '').rstrip('/')}/openai/responses"
            f"?api-version={s.azure_openai_responses_api_version}")
@@ -216,6 +254,8 @@ def _responses_request(messages: list[dict[str, Any]], tools: list[dict[str, Any
     effort = quirks.get("reasoning_effort")
     if effort and effort != "none":
         body["reasoning"] = {"effort": effort}
+    if json_object and not quirks.get("no_json_mode"):
+        body["text"] = {"format": {"type": "json_object"}}
     return url, body
 
 
@@ -240,17 +280,25 @@ def _parse_responses(data: dict[str, Any]) -> Reply:
 # --- a local model (Ollama) -----------------------------------------------------------------------------
 
 
+def _wait(timeout: float | None) -> float:
+    """How long one call may wait: the installation's limit, or less when the caller has less time left."""
+    limit = float(get_settings().assistant_timeout_seconds)
+    return max(1.0, min(limit, timeout)) if timeout is not None else limit
+
+
 def _ollama_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, temperature: float,
-                 model: Model) -> Reply:
+                 model: Model, json_object: bool = False, timeout: float | None = None) -> Reply:
     """Ollama speaks the chat-completions shape, so the same conversation and tools go over the wire."""
     s = get_settings()
     body: dict[str, Any] = {"model": model.name, "messages": messages, "temperature": temperature, "stream": False}
+    if json_object:
+        body["response_format"] = {"type": "json_object"}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
     try:
         resp = httpx.post(f"{(s.ollama_url or '').rstrip('/')}/v1/chat/completions", json=body,
-                          timeout=httpx.Timeout(s.assistant_timeout_seconds, connect=5.0))
+                          timeout=httpx.Timeout(_wait(timeout), connect=5.0))
     except httpx.TimeoutException:
         raise ValidationFailed("The language model did not answer in time — try again or ask something "
                                "smaller") from None
@@ -374,26 +422,29 @@ def chat_stream(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | No
 
 
 def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, *,
-         temperature: float = 0.1, model: Model | None = None) -> Reply:
-    """One round with the chosen model. Raises ValidationFailed with a message the person can act on."""
+         temperature: float = 0.1, model: Model | None = None, json_object: bool = False,
+         timeout: float | None = None) -> Reply:
+    """One round with the chosen model. Raises ValidationFailed with a message the person can act on.
+    ``json_object`` asks for a JSON answer where the surface supports it (the caller still checks the answer).
+    ``timeout`` shortens the wait of this call below ``ALMLIGHT_ASSISTANT_TIMEOUT_SECONDS`` (never lengthens it)."""
     s = get_settings()
     chosen = model or resolve(None)
     if chosen is None:
         raise ValidationFailed("The AI assistant is not configured on this installation "
                                "(endpoint, key and deployment of the language model are missing)")
     if chosen.provider == "ollama":
-        return _ollama_chat(messages, tools, temperature, chosen)
+        return _ollama_chat(messages, tools, temperature, chosen, json_object, timeout)
     quirks = _deployment_quirks()
     resp: httpx.Response | None = None
     used_responses = False
     for attempt in (1, 2, 3):
         used_responses = quirks.get("api") == "responses"
-        url, body = (_responses_request(messages, tools, quirks) if used_responses
-                     else _chat_request(messages, tools, temperature, quirks))
+        url, body = (_responses_request(messages, tools, quirks, json_object) if used_responses
+                     else _chat_request(messages, tools, temperature, quirks, json_object))
         try:
             resp = httpx.post(url, json=body, headers={"api-key": s.azure_openai_api_key or "",
                                                        "Content-Type": "application/json"},
-                              timeout=httpx.Timeout(s.assistant_timeout_seconds, connect=10.0))
+                              timeout=httpx.Timeout(_wait(timeout), connect=10.0))
         except httpx.TimeoutException:
             raise ValidationFailed("The language model did not answer in time — try again or ask something "
                                    "smaller") from None

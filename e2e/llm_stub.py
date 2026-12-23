@@ -22,8 +22,21 @@ def reply(content=None, tool=None, arguments=None):
             "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}}
 
 
+def derivation_answer(text):
+    """The strict JSON a derivation run asks for: one text per slot the prompt names (docs/24, language model)."""
+    data = json.loads(text.split("<<<DATA\n", 1)[1].rsplit("\nDATA>>>", 1)[0])
+    items = {}
+    for entry, slot in re.findall(r"^- items\.([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*) ", text, re.M):
+        kind = {"fn": "function", "req": "requirement"}.get(entry, entry)
+        items.setdefault(entry, {})[slot] = (f"Stub {kind} for {data['title']}" if slot == "title"
+                                             else f"Written by the stub for {data['key']}")
+    return reply(json.dumps({"items": items}))
+
+
 def answer(messages):
     last = messages[-1]
+    if "<<<DATA" in (last.get("content") or ""):
+        return derivation_answer(last["content"])
     if last.get("role") == "tool":
         try:
             data = json.loads(last.get("content") or "{}")
@@ -90,7 +103,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             sent = json.loads(body)
             out = answer(sent["messages"])
-            if sent.get("model", "").startswith("qwen"):  # the local model says who answered
+            said = out["choices"][0]["message"]["content"] or ""
+            if sent.get("model", "").startswith("qwen") and not said.startswith("{"):
+                # the local model says who answered (not inside a JSON answer)
                 out["choices"][0]["message"]["content"] = (
                     (out["choices"][0]["message"]["content"] or "") + " (lokal beantwortet)").strip() or None
         except Exception as exc:  # noqa: BLE001 — the stub must answer something the app can read

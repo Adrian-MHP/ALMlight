@@ -47,9 +47,19 @@ function Tile({ label, value, unit, color, hint }: { label: string; value: unkno
 
 function KpiValue({ data }: { data: WidgetData }) {
   const color = data.status === "good" ? "teal" : data.status === "bad" ? "red" : undefined;
+  const aggregate = data.metric === "sum" || data.metric === "avg";
   return (
     <Stack gap={4}>
-      <Text fz={40} fw={700} c={color} lh={1} data-testid="kpi-value">{data.value}{data.unit}</Text>
+      <Text fz={40} fw={700} c={color} lh={1} data-testid="kpi-value">{data.value ?? "–"}{data.unit}</Text>
+      {aggregate && (
+        <Text size="xs" c="dimmed" data-testid="kpi-basis">
+          {data.metric === "sum" ? tx("Sum of {field}", { field: tm(data.field_label) }) : tx("Average of {field}", { field: tm(data.field_label) })}
+          {" · "}{tx("{counted} of {count} items have a value", { counted: data.counted, count: data.count })}
+        </Text>
+      )}
+      {aggregate && data.missing > 0 && (
+        <Text size="xs" c="orange" data-testid="kpi-missing">{tx("{missing} items without a value are not included", { missing: data.missing })}</Text>
+      )}
       {data.unit === "%" && <Text size="xs" c="dimmed">{tx("{numerator} of {denominator} items", { numerator: data.numerator, denominator: data.denominator })}</Text>}
       {data.target !== null && data.target !== undefined && <Text size="xs" c="dimmed">{tx("Target {target}{unit}", { target: data.target, unit: data.unit })}</Text>}
     </Stack>

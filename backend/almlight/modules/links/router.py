@@ -12,6 +12,7 @@ from almlight.core.db import get_db
 from almlight.core.deps import current_user
 from almlight.core.errors import ValidationFailed
 from almlight.core.schemas import Ok, RedactedRef, UserDirectory
+from almlight.modules.bom.views import resolve_view
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
@@ -46,6 +47,8 @@ class ConfirmIn(BaseModel):
 class MoveIn(BaseModel):
     parent: str = Field(description="Key of the new parent")
     position: float | None = None
+    view: str | None = Field(default=None, description="The structure view whose line is moved; the lines of the "
+                             "other views stay as they are (default: the default view)")
 
 
 class LinkOut(BaseModel):
@@ -150,15 +153,38 @@ def confirm_link(project_key: str, link_id: uuid.UUID, body: ConfirmIn | None = 
     return Ok()
 
 
+def _line_type_for_move(project: Project, old_line: Link | None, parent: Item, item: Item,
+                        within: list[str]) -> str:
+    """The structural link type of the line below the new parent: the line's own type when it fits the new parent,
+    else the first structural type that does. A type that does not define the attributes the line carries is refused:
+    moving must not strip a quantity or a find number silently."""
+    own = project.model.link_type(old_line.type_key) if old_line else None
+    type_key = own.key if own is not None and own.allows(parent.type_key, item.type_key) \
+        else items_svc._structural_type_for(project, parent.type_key, item.type_key, within)
+    if old_line is not None:
+        lt = project.model.link_type(type_key)
+        defined = {a.key for a in lt.attributes} if lt else set()
+        lost = sorted(k for k, v in (old_line.attributes or {}).items() if v not in (None, "") and k not in defined)
+        if lost:
+            raise ValidationFailed(
+                f"{item.key} cannot move below {parent.key}: the link type '{lt.label if lt else type_key}' has no "
+                f"attribute {', '.join(lost)}, so the line's values would be lost",
+                {"link_type": type_key, "attributes": lost})
+    return type_key
+
+
 @router.post("/items/{item_key}/move", response_model=Ok, summary="Move an item to another parent/position")
 def move_item(project_key: str, item_key: str, body: MoveIn, user: User = Depends(current_user),
               db: Session = Depends(get_db)) -> Ok:
     project = get_project(db, project_key, user, "contributor")
     item = items_svc.get_item(db, project, item_key)
     parent = items_svc.get_item(db, project, body.parent)
-    structural = project.model.structural_link_types()
+    # the lines of the chosen view (default: the default view and the structure no view claims); other views' lines of
+    # the item are not touched, so an item can sit in the engineering and the manufacturing structure at once
+    structural = resolve_view(project, body.view).links if body.view else project.model.default_scope_links()
     current = db.execute(
-        select(Link).where(Link.target_id == item.id, Link.type_key.in_(structural), Link.deleted_at.is_(None))
+        select(Link).where(Link.project_id == project.id, Link.target_id == item.id,
+                           Link.type_key.in_(structural), Link.deleted_at.is_(None))
     ).scalars().all()
     same = next((lk for lk in current if lk.source_id == parent.id), None)
     if same is not None:
@@ -166,10 +192,14 @@ def move_item(project_key: str, item_key: str, body: MoveIn, user: User = Depend
     else:
         if len(current) > 1:
             raise ValidationFailed(f"{item.key} has several parents; remove the extra links first")
+        old_line = current[0] if current else None
+        type_key = _line_type_for_move(project, old_line, parent, item, structural)
         for lk in current:
             service.delete_link(db, project, user, lk)
-        type_key = items_svc._structural_type_for(project, parent.type_key, item.type_key)
-        service.create_link(db, project, user, type_key=type_key, source=parent, target=item, position=body.position)
+        # the line travels with the item: quantity, unit, find number, effectivity and variant applicability
+        carried = {k: v for k, v in (old_line.attributes if old_line else {}).items() if v not in (None, "")}
+        service.create_link(db, project, user, type_key=type_key, source=parent, target=item, position=body.position,
+                            attributes=carried, applicability=old_line.applicability if old_line else None)
     db.commit()
     return Ok()
 

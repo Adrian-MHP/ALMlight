@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Button, Checkbox, Group, Menu, Modal, SegmentedControl, Select, Stack, Text } from "@mantine/core";
-import { IconDownload, IconFileCode, IconFileImport, IconFileTypeDocx, IconFileTypePdf, IconMessages } from "@tabler/icons-react";
+import { Alert, Button, Checkbox, Group, Menu, Modal, SegmentedControl, Select, Stack, Text } from "@mantine/core";
+import { IconDownload, IconFileCode, IconFileImport, IconFileTypeDocx, IconFileTypePdf, IconMessages, IconTag } from "@tabler/icons-react";
 import { downloadUrl, qs } from "@/api/client";
 import { useBaselines, useDocTemplates } from "@/api/hooks";
 import { useProjectCtx } from "./ProjectLayout";
 import { WordImportDialog, WordReviewExport } from "./document/WordRoundTrip";
+import { markingLevel, markingText } from "@/lib/marking";
 import { tx } from "@/lib/i18n";
 
 export interface DocView { at?: string | null; baseline?: string | null; variant?: string | null; numbering?: boolean }
@@ -43,7 +44,8 @@ export function DocumentExportMenu({ docKey, view = {} }: { docKey: string; view
 }
 
 function ExportDialog({ docKey, format, view, onClose }: { docKey: string; format: "docx" | "pdf"; view: DocView; onClose: () => void }) {
-  const { key } = useProjectCtx();
+  const { key, project, model } = useProjectCtx();
+  const level = markingLevel(model.config, project.marking);
   const baselines = useBaselines(key).data ?? [];
   const [source, setSource] = useState(view.baseline ? "baseline" : view.at ? "at" : "live");
   const [baseline, setBaseline] = useState<string | null>(view.baseline ?? null);
@@ -75,6 +77,14 @@ function ExportDialog({ docKey, format, view, onClose }: { docKey: string; forma
         )}
         <Checkbox label={tx("Include attributes (fields table per item)")} checked={fields} onChange={(e) => setFields(e.currentTarget.checked)} />
         <Checkbox label={tx("Include traceability (outgoing links)")} checked={links} onChange={(e) => setLinks(e.currentTarget.checked)} />
+        {level ? (
+          <Alert color={level.color} icon={<IconTag size={16} />} data-testid="export-marking" data-marking={level.key}
+            title={tx("This file carries the marking: {label}", { label: markingText(level) })}>
+            <Text size="xs">{tx("In the page header and footer, the file name and the audit trail. An item in the document that is marked higher raises it. Labelling, not access control.")}</Text>
+          </Alert>
+        ) : model.config.semantics.marking_field ? (
+          <Text size="xs" c="dimmed" data-testid="export-marking-items">{tx("The project is not marked; an item in the document that carries a marking marks the file.")}</Text>
+        ) : null}
         <Text size="xs" c="dimmed">{template ? tx("Cover, headers and styles from the template; the document goes where the template says {{content}}.") : tx("Title page with version and state, table of contents, numbered headings, requirements with key, state and version.")}</Text>
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>{tx("Cancel")}</Button>

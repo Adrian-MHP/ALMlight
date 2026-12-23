@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { ActionIcon, Anchor, Badge, Button, Card, FileButton, Group, Image, Menu, Modal, Stack, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Badge, Button, Card, FileButton, Group, Menu, Modal, Stack, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import {
-  IconDots, IconDownload, IconEye, IconFile, IconFileTypePdf, IconHistory, IconLock, IconLockOpen, IconPhoto, IconTrash,
-  IconUpload,
+  IconCamera, IconDots, IconDownload, IconEye, IconFile, IconFileTypePdf, IconHistory, IconLock, IconLockOpen, IconPhoto,
+  IconTrash, IconUpload,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, downloadUrl } from "@/api/client";
@@ -11,9 +11,11 @@ import type { Attachment, ItemDetail } from "@/api/types";
 import { fmtBytes, fmtDateTime, fmtRelative } from "@/lib/format";
 import { useProjectCtx } from "../ProjectLayout";
 import { tm, tx } from "@/lib/i18n";
+import { ImageGallery, isImage, Lightbox } from "./ImageGallery";
 
-const IMAGE = /^image\/(png|jpeg|gif|webp)$/;
-const previewable = (a: Attachment) => IMAGE.test(a.content_type) || a.content_type === "application/pdf";
+/** The server takes at most this many files in one upload (one new iteration for all of them). */
+const MAX_FILES = 20;
+const previewable = (a: Attachment) => isImage(a) || a.content_type === "application/pdf";
 
 function FileIcon({ a }: { a: Attachment }) {
   if (a.content_type === "application/pdf") return <IconFileTypePdf size={18} color="var(--mantine-color-red-6)" />;
@@ -25,23 +27,33 @@ function FileIcon({ a }: { a: Attachment }) {
 export function AttachmentsTab({ item }: { item: ItemDetail }) {
   const { key, can } = useProjectCtx();
   const qc = useQueryClient();
-  const upload = useProjectMutation(key, (file: File) => {
-    const form = new FormData();
-    form.append("file", file);
-    return api.upload(`/projects/${key}/items/${item.key}/attachments`, form);
-  }, { success: tx("File attached (new iteration)") });
+  // several files in one step: one new iteration for each batch of at most 20 (all or nothing per batch)
+  const upload = useProjectMutation(key, async (files: File[]) => {
+    for (let i = 0; i < files.length; i += MAX_FILES) {
+      const form = new FormData();
+      files.slice(i, i + MAX_FILES).forEach((f) => form.append("files", f));
+      await api.upload(`/projects/${key}/items/${item.key}/attachments`, form);
+    }
+    return files.length;
+  }, { success: (n) => (n === 1 ? tx("File attached (new iteration)") : tx("{n} files attached", { n })) });
   const editable = can("contributor") && !item.lifecycle.frozen;
   const [history, setHistory] = useState<Attachment | null>(null);
   const [preview, setPreview] = useState<Attachment | null>(null);
   const checkedOut = item.attachments.filter((a) => a.checked_out_by).length;
+  const images = item.attachments.filter(isImage);
   return (
     <>
       <Group mb="md" justify="space-between">
         <Group>
           {editable && (
-            <FileButton onChange={(f) => f && upload.mutate(f)}>
-              {(props) => <Button {...props} leftSection={<IconUpload size={16} />} loading={upload.isPending} data-testid="upload">{tx("Attach file")}</Button>}
-            </FileButton>
+            <>
+              <FileButton onChange={(f) => f.length && upload.mutate(f)} multiple>
+                {(props) => <Button {...props} leftSection={<IconUpload size={16} />} loading={upload.isPending} data-testid="upload">{tx("Attach files")}</Button>}
+              </FileButton>
+              <FileButton onChange={(f) => f.length && upload.mutate(f)} accept="image/*" capture="environment" multiple>
+                {(props) => <Button {...props} variant="default" leftSection={<IconCamera size={16} />} loading={upload.isPending} data-testid="upload-photos">{tx("Take photos")}</Button>}
+              </FileButton>
+            </>
           )}
           <Text size="xs" c="dimmed">{tx("Files are versioned with the item. Check a file out to edit it exclusively; checking in creates a new file revision.")}</Text>
         </Group>
@@ -50,6 +62,7 @@ export function AttachmentsTab({ item }: { item: ItemDetail }) {
       {item.lifecycle.frozen && item.attachments.length > 0 && (
         <Text size="xs" c="dimmed" mb="xs">{tx("The item is {label}: files can be downloaded, not changed. Create a new revision to change them.", { label: tm(item.lifecycle.label)?.toLowerCase() })}</Text>
       )}
+      <ImageGallery project={key} item={item.key} images={images} onOpen={setPreview} />
       {item.attachments.length === 0 ? <Text c="dimmed">{tx("No files attached.")}</Text> : (
         <Card withBorder padding={0}>
           <Table.ScrollContainer minWidth={760}>
@@ -66,9 +79,7 @@ export function AttachmentsTab({ item }: { item: ItemDetail }) {
         </Card>
       )}
       <HistoryModal item={item} file={history} onClose={() => setHistory(null)} />
-      <Modal opened={!!preview} onClose={() => setPreview(null)} size="xl" title={preview?.filename}>
-        {preview && <Image src={downloadUrl(`/projects/${key}/items/${item.key}/attachments/${preview.id}?inline=true`)} alt={preview.filename} fit="contain" mah="70vh" data-testid="file-preview" />}
-      </Modal>
+      <Lightbox project={key} item={item.key} images={images} current={preview} onChange={setPreview} onClose={() => setPreview(null)} />
     </>
   );
 }

@@ -94,6 +94,13 @@ class ItemIn(BaseModel):
     applicability: str | None = None
     owner_id: uuid.UUID | None = None
     parent: str | None = Field(default=None, description="Key of a parent item (adds a structural link)")
+    view: str | None = Field(default=None, description="With a parent: the structure view the new line belongs to "
+                             "(default: the default view)")
+    parent_link: str | None = Field(default=None, description="With a parent: the structural link type of the line "
+                                    "(default: from the view, else the first one that allows it)")
+    parent_attributes: dict[str, Any] = Field(
+        default_factory=dict, description="With a parent: the attributes of the line (quantity, unit, find number, "
+        "effectivity ...), validated against the attribute definitions of its link type")
     position: float | None = None
 
 

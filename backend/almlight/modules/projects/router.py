@@ -40,6 +40,18 @@ class ProjectPatch(BaseModel):
         default=None, description="Role of every signed-in user in this project; null = members only")
 
 
+class MarkingIn(BaseModel):
+    marking: str | None = Field(description="Key of a level of the model's markings; null = unmarked",
+                                max_length=50)
+
+
+class MarkingLevelOut(BaseModel):
+    key: str
+    label: str
+    color: str
+    text: str | None = None
+
+
 class ProjectOut(BaseModel):
     id: uuid.UUID
     key: str
@@ -50,6 +62,10 @@ class ProjectOut(BaseModel):
     role: str | None
     open_role: str | None = None
     created_at: datetime
+    marking: str | None = Field(default=None, description="The project's default information classification (a key "
+                                "of `markings`); labelling only, no access control")
+    markings: list[MarkingLevelOut] = Field(default_factory=list, description="The model's levels, lowest first")
+    marking_field: str | None = Field(default=None, description="Item field that carries an item's own marking")
 
 
 class MemberIn(BaseModel):
@@ -61,7 +77,11 @@ class MemberIn(BaseModel):
 def _out(db: Session, p: Project, user: User) -> ProjectOut:
     return ProjectOut(id=p.id, key=p.key, name=p.name, description=p.description, template_key=p.template_key,
                       config_version=p.config_version, role=project_role(db, p, user), open_role=p.open_role,
-                      created_at=p.created_at)
+                      created_at=p.created_at, marking=p.marking,
+                      markings=[MarkingLevelOut(key=m.get("key"), label=m.get("label"), color=m.get("color") or "gray",
+                                                text=m.get("text"))
+                                for m in p.config.get("markings") or []],  # the raw model: no parse per project listed
+                      marking_field=(p.config.get("semantics") or {}).get("marking_field"))
 
 
 @router.get("/templates")
@@ -104,6 +124,19 @@ def update(project_key: str, body: ProjectPatch, user: User = Depends(current_us
     project = get_project(db, project_key, user, "manager")
     service.update_project(db, user, project, name=body.name, description=body.description,
                            open_role=body.open_role if "open_role" in body.model_fields_set else service.UNSET)
+    db.commit()
+    return _out(db, project, user)
+
+
+@router.put("/projects/{project_key}/marking", response_model=ProjectOut,
+            summary="Set the project's default information classification (manager)",
+            description="Labelling, not access control: the marking is shown in the UI and stamped on every export "
+            "(header X-Ariadne-Marking, file name, page header and footer), and giving out marked content is audited "
+            "as export.marked. Nobody gains or loses access. null = unmarked; an unknown level is refused (422).")
+def set_marking(project_key: str, body: MarkingIn, user: User = Depends(current_user),
+                db: Session = Depends(get_db)) -> ProjectOut:
+    project = get_project(db, project_key, user, "manager")
+    service.set_marking(db, user, project, body.marking)
     db.commit()
     return _out(db, project, user)
 

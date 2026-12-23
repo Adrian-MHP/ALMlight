@@ -47,10 +47,10 @@ def inspect_image(data: bytes) -> tuple[str, int, int]:
     from PIL import Image, UnidentifiedImageError
 
     try:
-        with Image.open(io.BytesIO(data)) as im:
+        with Image.open(io.BytesIO(data), formats=list(FORMATS)) as im:  # only the accepted readers are tried
             fmt = im.format
             im.verify()
-        with Image.open(io.BytesIO(data)) as im:
+        with Image.open(io.BytesIO(data), formats=list(FORMATS)) as im:  # only the accepted readers are tried
             width, height = im.size
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
         raise UnsupportedMedia("Not a supported image (PNG, JPEG, GIF or WebP)") from None

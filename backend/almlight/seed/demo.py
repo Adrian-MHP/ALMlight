@@ -402,6 +402,12 @@ def seed_demo(db: Session) -> None:
     year = date.today().year
     bom(product, gland_old, "50", effective_to=f"{year}-12-31")
     bom(product, gland_new, "50", effective_from=f"{year + 1}-01-01")
+    from almlight.seed.bom_rollup import seed_bom_rollup
+
+    seed_bom_rollup(db, project, alex)
+    from almlight.seed.structure_views import seed_structure_views
+
+    seed_structure_views(db, project, alex, product)
 
     # --- risk management (FMEA) -----------------------------------------------------------------------
     def risk(title: str, mode: str, s: int, o: int, d: int, *, after: tuple[int, int, int] | None = None,
@@ -677,5 +683,8 @@ def seed_demo(db: Session) -> None:
                                                       description="Platform and process KPIs for the steering board"))
     reports.create_report(db, project, rita, ReportIn(title="Requirements status", template="requirements_status",
                                                       description="Lifecycle, coverage and progress"))
+    from almlight.seed.linked_queries import seed_linked_queries
+
+    seed_linked_queries(db, project, rita, max_)
     db.commit()
     log_loaded(settings, "Demo project", DEMO_KEY, [n for n, _, _ in DEMO_USERS])

@@ -94,8 +94,12 @@ export function defaultOp(kind: QKind): Condition["op"] {
 }
 
 /** Short human-readable text for a chip, e.g. "Status: Draft, In review" or "Verified by: none". */
-export function conditionLabel(c: Condition, f: QField | undefined): string {
+export function conditionLabel(c: Condition, f: QField | undefined, byId?: Map<string, QField>): string {
   const name = f?.label ?? c.field;
+  if (c.op === "match") {  // conditions on the far end of the link: shown as a whole, edited in the query text
+    const inner = (c.match ?? []).map((n) => nodeLabel(n, byId ?? new Map(), true)).join(" AND ");
+    return `${c.not ? "NOT " : ""}${name}: {${inner}}`;
+  }
   const lbl = (v: unknown) => f?.options?.find((o) => o.value === String(v))?.label ?? String(v);
   let value: string;
   if (c.op === "exists") {
@@ -145,7 +149,7 @@ export function topLeaves(nodes: QNode[]): Condition[] {
 
 /** Chip text for a condition or a group, e.g. "(Priority: Must OR Owner: Nobody)". */
 export function nodeLabel(n: QNode, byId: Map<string, QField>, nested = false): string {
-  if (!isGroup(n)) return conditionLabel(n, byId.get(n.field));
+  if (!isGroup(n)) return conditionLabel(n, byId.get(n.field), byId);
   const kids = children(n);
   const sep = groupKind(n) === "or" ? " OR " : " AND ";
   const parts = kids.map((k) => nodeLabel(k, byId, true));

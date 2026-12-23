@@ -20,6 +20,7 @@ from almlight.modules.doc_collections import service
 from almlight.modules.doc_collections.models import Collection
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 
 router = APIRouter(prefix="/projects/{project_key}/collections", tags=["collections"])
@@ -115,5 +116,6 @@ def export_collection(project_key: str, collection_id: uuid.UUID, format: str = 
     project = get_project(db, project_key, user)
     c = service.get_collection(db, project, collection_id)
     safe = "".join(ch if ch.isalnum() else "-" for ch in c.name)[:40]
-    return Response(service.export_zip(db, project, c, format, locale, viewer=user), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{project.key}-{safe}-{date.today()}.zip"'})
+    content, stamp, count, shares = service.export_zip_marked(db, project, c, format, locale, viewer=user)
+    return marking.deliver(db, project, user, content, f"{project.key}-{safe}-{date.today()}.zip", "application/zip",
+                           kind="collection.zip", stamp=stamp, count=count, shares=shares)

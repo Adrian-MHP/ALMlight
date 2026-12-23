@@ -43,6 +43,15 @@ curl -X POST ... $ALM/projects/DEMO/baselines -d '{"name":"Design review","revis
 Errors use one format: `{"error": {"code": "locked", "message": "…", "details": {…}}}` with HTTP 401/403/404/
 409 (conflict, blocked transition), 422 (validation) and 423 (frozen by lifecycle).
 
+Calls that ask a **language model** (`POST /projects/{k}/derivation/run` with `"source": "model"` as a preview,
+`POST /projects/{k}/assistant/threads/{id}/messages|stream|confirm|confirm-stream`) are limited to a few at once per
+installation and one per person: the next one answers **429** (`too_many_requests`) with a `Retry-After` header and
+asks nothing ([8.3](08-operations.md), [24.7](24-derivation-rules.md#247-proposals-from-a-language-model)). The answers
+of a derivation preview (`model_run.answers`) carry `version` and `mac`; send them back to the apply unchanged — an
+answer without a valid `mac` is a 422, one for an item that changed since is a 409. A preview that asked a model leaves
+the audit entry `derivation.model_asked`. A KPI `sum` or `avg` whose result is too large for a number answers `value:
+null` with a `note` instead of failing the report.
+
 ## 9.3 CI/CD: test results
 
 ```bash
@@ -223,11 +232,12 @@ attempts. Deliveries are logged per webhook.
 | Format | Direction | Endpoint |
 |---|---|---|
 | CSV / Excel | export (optionally filtered like the item list: `q`, `state`, `link_type`/`link_dir`/`link_exists`, `planned_in`), import (dry run, all-or-nothing, update by key, parent and link columns). Text is formula-safe (a leading `= + - @`, tab or carriage return gets an apostrophe on export, which the import removes again). Test steps are written as numbered lines (`1. action → expected`) and a `steps` column is ignored on import with the warning `steps_ignored`; the real steps round trip is the test-case exchange below. Error rows carry `code` and `key` | `/projects/{k}/export.csv`, `/export.xlsx`, `POST /projects/{k}/import` |
+| Item labels | PDF with a QR code, key, title, type and extra fields per item, from keys, a query or a structure (docs/12.13); up to 1,000 labels, an unknown key refuses the whole request, a viewer may print | `POST /projects/{k}/labels.pdf` |
 | ReqIF 1.2 | export (project requirements or a specification sub-tree) | `/projects/{k}/reqif`, `/projects/{k}/items/{key}/reqif` |
 | Project archive (JSON) | export / import with history, links, baselines | `/projects/{k}/archive`, `POST /projects/import-archive` |
 | ReqIF 1.x | import with mapping (dry run by default, `.reqif` / `.reqifz`) | `POST /projects/{k}/import-reqif` |
 | Word / PDF | export of a document, live or from a baseline (`?baseline=<id>&fields=&links=`); Word in a customer template (`&template=<id>`) | `/projects/{k}/items/{key}/export.docx`, `/export.pdf` |
-| BOM | multi-level bill of materials as CSV/Excel (`?effective=YYYY-MM-DD`) | `/projects/{k}/items/{key}/bom.csv`, `/bom.xlsx` |
+| BOM | multi-level bill of materials as CSV/Excel (`?effective=YYYY-MM-DD`), in the layout the structure import reads, plus the model's field columns and roll-up columns (12.7) | `/projects/{k}/items/{key}/bom.csv`, `/bom.xlsx` |
 | JUnit XML | import (creates a run), export of a test run | `POST /projects/{k}/test-runs/import-junit`, `GET /projects/{k}/test-runs/{run}/export-junit` |
 | CI result formats | import (creates a run; TestNG, NUnit 3 and 2.6, xUnit.net, VSTest TRX, Robot Framework `output.xml`, Cucumber and behave JSON besides JUnit; format detected from the content; `dry_run` previews), see [9.3](#93-cicd-test-results) | `POST /projects/{k}/test-runs/import-ci` |
 | Test run results | Excel, CSV, JSON (`ariadne-test-run/1`); the Excel and JSON exports carry origin hashes for the offline round trip | `GET /projects/{k}/test-runs/{run}/export.xlsx\|csv\|json` |
@@ -235,11 +245,68 @@ attempts. Deliveries are logged per webhook.
 | Test run report | PDF with header, summary, results, findings, requirement coverage and a sign-off block | `GET /projects/{k}/test-runs/{run}/export.pdf?steps=failed\|all\|none` |
 | Test cases with steps | export and import as Excel (sheet `Test cases`), CSV or JSON (`ariadne-test-cases/1`); one row per step; dry run by default, all-or-nothing | `GET /projects/{k}/test-cases/export.xlsx\|csv\|json`, `POST /projects/{k}/test-cases/import` |
 
+### Structure import: a parts list with quantities
+
+`POST /projects/{k}/import` also reads a **structure**: a parts list from a supplier, a CAD or ERP export, or an analysis
+of an existing product, as a multi-level structure with quantities in one step. A file is a structure when it has a `level`
+column with whole numbers or any `line.<attribute>` column, or when `structure_link` is given. Everything else about
+the call is as above: multipart `file`, `dry_run` (default `true`), all-or-nothing, at most 20,000 rows, per-row errors
+with the row number. Two more form fields:
+
+| Form field | Meaning |
+|---|---|
+| `parent` | Key of the item the first level is placed below (the BOM root); the default for a row without a `parent` cell. Required for a `level` file and for a file with `line.*` columns but no `parent` column |
+| `structure_link` | The structural link type of the lines; must be structural (else 422). Default: the first structural link type that defines a `quantity` attribute, else the first structural one |
+
+Columns:
+
+- **Hierarchy**: `level` (1 = directly below `parent`; a row at level N is a line of the nearest row above it at
+  level N-1; a jump such as 1 → 3 is refused with the row number) **or** `parent` (a key, a `#local` key, or empty =
+  the chosen parent), never both (422, `reason: level_and_parent`). A `level` column of words stays the item field of
+  that name (the shipped `system_element` has one).
+- **Items**: `key`, `type`, `title` and every field column as for any item import.
+- **Lines**: `line.<attribute>` is an attribute of the structural link, validated against that link type's
+  definitions (`line.quantity` ≥ 0, `line.unit` from its options, `line.find_number`, `line.effective_from`,
+  `line.effective_to`, whatever the model defines); `line.applicability` is the variant expression of the line. An
+  unknown `line.` column refuses the file (422, `reason: unknown_line_column`); an invalid value refuses its row. A
+  decimal comma (`2,5`) is read as a number. An empty cell leaves the attribute as it is.
+
+Keys:
+
+| Key | Meaning |
+|---|---|
+| `#name` | A new item of this file. It never matches an existing item, even when `name` looks like a real key. The same `#name` again is the same item: one more line below another parent (a different type or title in the repeat is refused) |
+| an existing key | That item of the project: referenced, and updated when the row carries other values. Its line is created, or changed when the `line.*` cells differ; the same values leave it `unchanged` |
+| `PROJ:KEY` | A reference-only line to an item of another project the importing user can read; its other cells are ignored and nothing is written to it. Nothing can be placed below it. An unknown project, a project the user cannot read and an unknown key give the **same** error (`reference '...' not found`) |
+
+The answer is as for the item import, plus `lines`: the number of lines of the file that could be placed (new, changed
+or unchanged). A dry run writes, audits and notifies nothing. A frozen parent, a link type that does not allow the
+pair, a cycle (also with a link type that is not marked acyclic) and the same line twice under one parent are row
+errors, and then nothing at all is applied.
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@parts.xlsx -F parent=SE-1 -F dry_run=true \
+  $ALM/projects/DEMO/import
+```
+
+The **BOM export** (`bom.csv` / `bom.xlsx`) is written in the same layout, so that it imports again as `unchanged`:
+`level, key, type, title, line.find_number, line.quantity, line.unit, line.effective_from, line.effective_to,
+line.applicability`, then the information columns `type_label, version, state, total_quantity`, the field columns of
+`semantics.bom_columns` (default `part_number, supplier`; named by field key, so they import as values), `project, path`
+and, where the model sums fields, `rollup.<field>`, `rollup.<field>.delta`, `rollup.<field>.incomplete` (the
+information and `rollup.*` columns are ignored on import). A row with no key, type and title but another project in the
+`project` column is a line the exporting reader could not read: it is skipped, with the warning `hidden_line_skipped`. A line of another project is written `PROJ:KEY` and, like a line the
+reader cannot see (empty key), has no lines below it in the file. *Changed in 0.15:* `quantity`, `unit`,
+`find_number`, `effective_from` and `effective_to` are now `line.quantity` … (and `type` is new next to `type_label`).
+
 ## 9.8 Reports and KPIs
 
 Reports are lists of widgets evaluated on the server (`GET /projects/{k}/reports/{id}/data`, Excel:
 `/reports/{id}/export.xlsx`). KPI, chart and table widgets are computed with `COUNT` / `GROUP BY` / `ORDER BY … LIMIT`
-in the database; only a widget with a variant filter loads the matching items (without their rich text). A
+in the database; only a widget with a variant filter loads the matching items (without their rich text). A widget's
+`filter.ql` is the item list's query language (also `link.<type>.in:{ … }`); a KPI with `"metric": "sum" | "avg"` and
+`"value_field"` adds up a number field and returns `count`, `counted` and `missing` (0.15; an invalid filter or a
+non-number field is a 422 on `POST /reports`, `PUT /reports/{id}` and `POST /reports/preview-widget`). A
 traceability matrix (`GET /projects/{k}/trace-matrix?rows=…&cols=…[&link_type=…]`, and the `matrix` widget) holds at
 most 300 rows and 150 columns in document order and says when it is cut (`truncated`, `total_rows`, `total_cols`);
 `rows_covered_pct` counts every row of the type. Coverage, verification status and the CI import's test case index
@@ -330,6 +397,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$ALM/projects/DEMO/items/SE-10/attachments/<id>/checkout" -d '{"note": "M20 thread"}'
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@housing.step -F comment="M20 thread" "$ALM/projects/DEMO/items/SE-10/attachments/<id>/revisions"
 curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/items/SE-10/attachments/<id>/history"
+
+# bench capture: a line with its item, several photos in one iteration, a thumbnail
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$ALM/projects/DEMO/items" \
+  -d '{"type": "system_element", "title": "Water pump", "parent": "SE-1", "parent_attributes": {"quantity": 2, "unit": "pcs", "find_number": "10"}}'
+curl -X POST -H "Authorization: Bearer $TOKEN" -F files=@front.jpg -F files=@back.jpg "$ALM/projects/DEMO/items/SE-10/attachments"
+curl -H "Authorization: Bearer $TOKEN" -o thumb.jpg "$ALM/projects/DEMO/items/SE-10/attachments/<id>/thumbnail?size=256"
 ```
 
 | Area | Endpoints |
@@ -344,8 +417,10 @@ curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/items/SE-10/attachmen
 | Rating matrices | `GET /projects/{k}/matrices` — every `matrix` field of the model (`enabled`, per matrix: type, field, row and column axes with option colours, result options, table, `after`, `rated`, `unrated`); `GET /projects/{k}/matrices/{type}/{field}?include_obsolete=` — the same plus `cells` (`{row: {col: {count, keys}}}`, at most 25 keys per cell), `unrated` and `stale` (items whose stored rating differs from the current table). Read-only, viewer role, counts only the project's own items; an unknown type, field or a field that is no matrix answers 404 |
 | Process templates | `GET /templates` — the shipped templates in the user's language (`Accept-Language` or the saved language; the template's own `translations`): `key`, `label`, `description`, `category` (`general`, `safety_security`), `standards`, `item_types`; general templates first, then by label |
 | Plans | `GET /projects/{k}/plans`, `GET /projects/{k}/plans/{release}` — progress, status, burn-up, planned items; plan with `POST /links` (`planned_in`) |
-| BOM | `GET /projects/{k}/items/{key}/bom?effective=`, `/bom.csv`, `/bom.xlsx`, `GET /projects/{k}/items/{key}/where-used`; edit quantities with `PATCH /projects/{k}/links/{id}` (`attributes`) |
+| BOM | `GET /projects/{k}/items/{key}/bom?effective=` (with `columns`, per-line `fields` / `rollup` and `totals` where the model binds `bom_rollup_fields`), `/bom.csv`, `/bom.xlsx`, `GET /projects/{k}/items/{key}/where-used`; edit quantities with `PATCH /projects/{k}/links/{id}` (`attributes`); `?view=<key>` on bom, bom exports, where-used and tree picks a structure view (unknown = 422, [12.7](12-engineering-backbone.md#structure-views-structure-compare-and-derive-by-reference)) |
+| Structures | `GET /projects/{k}/structure-compare?left=&right=&left_view=&right_view=&match=identity\|field:<key>\|link:<type>\|shared:<link>[:out\|in]&exclude=<query>&effective=&scope=leaves\|all` (+ `.csv`, `.xlsx`): `{summary, rows}`; `POST /projects/{k}/items/{key}/derive-structure {target_view, source_view?, root: {type, title, fields?}, mode: copy\|flat, map_through?: {link, direction: out\|in}, dry_run (default true)}` (`map_through` replaces each item by the one a non-structural link points to; the answer adds `mapping`); `POST …/items/{key}/move` and `POST …/items` take `view`, `POST …/import` takes `view` |
 | Files | `POST`/`DELETE …/attachments/{id}/checkout`, `POST …/attachments/{id}/revisions` (multipart `file`, `comment`), `GET …/attachments/{id}/history`, `GET …/attachments/{id}?inline=true` (images, PDF), `GET /checkouts/mine` |
+| Bench capture | `POST /projects/{k}/items` with `parent`, `view` or `parent_link` and `parent_attributes` (item and line in one transaction; invalid attributes refuse and create nothing), `POST …/items/{key}/attachments` with `files` (repeatable, also `files[]`, at most 20; one iteration, one audit entry, all or nothing), `GET …/attachments/{id}/thumbnail?size=128\|256\|512&version=` (JPEG, cached, no metadata, `Cache-Control: no-store`; 415 for non-images and SVG, 413 above 64 megapixels for JPEG and 32 for the other formats, 503 with `Retry-After` while two other images are being decoded), see [12.14](12-engineering-backbone.md#1214-bench-capture-lines-and-photos-in-one-step) |
 | Word templates | `GET`/`POST /projects/{k}/doc-templates` (multipart `file`, `name`; manager), `GET …/doc-templates/{id}/download`, `DELETE …/doc-templates/{id}`, `GET …/doc-templates/sample.docx` |
 | Template updates | `GET`/`POST /projects/{k}/template-updates` (manager) |
 | Single sign-on | `GET /auth/oidc/config`, `GET /auth/oidc/login?next=/`, `GET /auth/oidc/callback` |
@@ -413,6 +488,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/ea
 curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/ea/import" -F file=@model.qea \
   -F dry_run=false -F 'mapping={"types": {"Requirement": "stakeholder_requirement"}, "document": "SPEC-2"}'
 curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/ea/export.xmi?ql=type:system_requirement" -o ea.xmi
+# ERP handover: what would be handed over (preview), the files, the ERP numbers back (preview, then apply)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$ALM/projects/DEMO/connectors/erp/preview" \
+  -d '{"root": "SE-1", "view": "manufacturing", "preset": "sap_like"}'
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$ALM/projects/DEMO/connectors/erp/export" \
+  -d '{"root": "SE-1", "decimal": "comma", "since_baseline": "Handover 1"}' -o handover.zip
+curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/erp/numbers" -F file=@numbers.csv -F dry_run=false
 # medini analyze HARA
 curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/medini/import" -F kind=hara -F file=@hara.xlsx -F dry_run=false
 # MATLAB/Simulink: sync a model line after a merge (fetch first, apply), then find the item of a block
@@ -432,6 +513,7 @@ curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/simulink/e
 | medini analyze | `POST /projects/{k}/connectors/medini/import` (`file`, `kind` = `hara`/`fmea`, `dry_run`, `mapping`), `GET …/medini/hara.xlsx`, `GET …/medini/fmea.xlsx` |
 | SysML v2 | `GET`/`PUT /projects/{k}/connectors/sysml/settings` (`base_url`, `project_id`, `token`, `link_template`; manager — returns the server's projects; a stored token is not reused for another `base_url`), `POST …/sysml/import` (`mapping` incl. `match`, `dry_run`, `refresh`; the answer lists `matches`: existing items that would be linked instead of created) |
 | MATLAB/Simulink | `GET`/`PUT /projects/{k}/connectors/simulink/settings` (`lines` — `name`, `repository_id`, `path` of the `.slx`, `branch`, `document_branch_id` —, `scope` = `structure`/`linked`/`all`, `protected_states`, `cleanup`, `mapping`; manager), `POST …/simulink/lines/{line}/sync` (`dry_run` default true, `fetch`, `cleanup`, `mapping`; result with `branch`, `commit`, `release`, `unresolved`, summary incl. `protected`, `removed`, `links_removed`), `POST …/simulink/import` (multipart `files`: one `.slx`, optional `.slmx`/`.slreqx`; `dry_run`, `cleanup`, `mapping`), `GET …/simulink/elements?sid=model:SID&branch=` (surrogates per branch) — [17.5](17-code-and-connectors.md#175-matlabsimulink) |
+| ERP handover | `GET /projects/{k}/connectors/erp/options` (presets, valid column sources, views, baselines), `POST …/erp/preview` and `POST …/erp/export` (JSON `root`, `view`, `preset` = `generic`/`sap_like`, `mapping` `{materials\|bom\|routing: [{id, target?, source?, omit?}]}`, `only_released` default true, `since_baseline`, `format` = `zip`/`xlsx`, `decimal` = `point`/`comma`, `effective`) → counts and sample rows / the zip or workbook (header `X-Ariadne-Counts`), `POST …/erp/numbers` (multipart `file` with `key`, `erp_number`; `dry_run` default true; contributor) — see [17.6](17-code-and-connectors.md#176-erp-handover) |
 
 All upload imports preview by default when `dry_run` is omitted (since 0.8 also for the CSV, ReqIF and Word
 round-trip imports — see the beta report). The exceptions are the two CI result imports, which create a run at once
@@ -820,7 +902,8 @@ The check is one per-request set of readable projects (`readable_project_ids`), 
 | `GET /suspects` | `target` is `{project, redacted}`, `target_title` and `reason` are `null` |
 | `GET /items/{key}/verification`, `/coverage`, `/maturity`, run summary, run exports, report widgets `coverage` / `maturity` | a verifying test case of that project is `{project, redacted, suspect, status}` (`status` is `not_run`, `retest` for a suspect link — never a result); counts (`verified_by`, `requirements`) include it. A test case you *can* read counts with the results of its own project's runs (the variant of this project is not applied to the runs of another project: variant keys are per project) |
 | `GET /items/{key}/tree` | a child of that project is `{project, redacted, children: [], link}` (position, quantity, applicability of the link stay); nothing below it is followed |
-| `GET /items/{key}/bom`, `bom.csv`, `bom.xlsx` | the line is `{level, project, redacted, quantity, unit, find_number, total_quantity}` without key, title, state or part data; it is not in `leaf_totals` |
+| `GET /items/{key}/bom`, `bom.csv`, `bom.xlsx` | the line is `{level, project, redacted, quantity, unit, find_number, total_quantity}` without key, title, state, part data or field values; it is not in `leaf_totals` and contributes nothing to `totals` (only `totals.<field>.hidden_lines` counts it) |
+| `POST /connectors/erp/preview`, `/connectors/erp/export` | a structure with a line of another project - one the reader cannot read or one they can - is refused with 422 (`foreign_lines`): a handover has no gap and no key of another project |
 | `GET /baselines/{id}/compare` | the end of a changed link is `{project, redacted}` instead of a key |
 | `GET /items/{key}/history`, `GET /audit`, `GET /items/{key}/document-history`, assistant tool `history` | an entry that names an item of that project is `{id, ts, action, summary: "Change involving project X, which you cannot read", details: {}, actor: null, entity_type: null, entity_id: null, hash: null, redacted: true, project}` |
 | `GET /plans`, `/plans/{release}`, `/timeline` | work of that project planned into a release is not counted or listed in the progress figures; the `parent` plan in that project is `null`. The `verification` block of `/plans/{release}` is the exception: a test case of that project is counted as *not run* and in `hidden.cases`, a run in `hidden.runs`, and neither is named |
@@ -837,3 +920,63 @@ Unaffected because they read the project's own items only: the functional views 
 to another project never shows), rating matrices, the trace matrix, report matrices, KPIs (counts), search, diagrams,
 variants, the project archive. Webhook payloads of the project's integrations still carry the keys of both link ends;
 they go to endpoints a project manager configured, not to a reader of the API.
+
+## 9.18 Information classification (marking) of exports
+
+A project's marking is **labelling, not access control** (4.18, [ADR-0050](adr/0050-marking-is-labelling-not-access-control.md)):
+who may call an endpoint is unchanged. `GET /projects/{k}` returns `marking` (the level key or null), `markings` (the
+levels with label, colour and text, in ascending order) and `marking_field`.
+
+| Call | Who | Effect |
+|---|---|---|
+| `PUT /projects/{k}/marking` `{"marking": "confidential"}` or `{"marking": null}` | manager | sets or clears the default marking; an unknown level is 422, a project whose model has no levels is 422; audited as `project.marking_changed` |
+
+**What an export carries.** Every route that returns a file stamps the *effective marking*: the highest of the project
+default and the `marking_field` values of the items in the file. Nothing is stamped, and nothing is audited, while no
+marking applies.
+
+- Response header `X-Ariadne-Marking: <level key>` (the key, never a translation).
+- File name prefix `CONFIDENTIAL_`, `STRICTLY-CONFIDENTIAL_` and so on, so a copy found elsewhere still says what it is;
+  a prefixed CSV or workbook imports like any other.
+- Text inside the file where the format has a place for it, never in data cells or CSV rows:
+
+| Export | Where the marking stands |
+|---|---|
+| Document PDF, run report PDF, labels | a coloured band at the top and bottom of every page, label or image |
+| Document Word, Word templates | header and footer of the default layout; the placeholder `{{marking}}` in a customer's own layout; document property *category* |
+| Excel (items, test runs, test cases, BOM, structure compare, reports, medini sheets, ERP handover) | page header and footer of every sheet and the workbook property *category* |
+| CSV | file name and header only |
+| JSON (project archive, test run, test cases, ERP `manifest.json`) | a top-level key `marking` |
+| ReqIF, EA XMI, JUnit | a comment in the header (XMI, ReqIF), a property of the test suite (JUnit) |
+| Collection ZIP | the stamp of every document inside it, and the name of the ZIP |
+| Attachment download | the header and the audit only: the original stays byte-identical |
+| Repository raw file | the header, the audit and the file name; the content stays as the repository holds it (the project's default marking, a file is no item) |
+| Attachment thumbnail, diagram image (SVG) | the header (the SVG also a band); shown inline all the time, so no audit entry per view |
+
+- **Audit**: `export.marked` with the actor, the export kind, the marking, the number of items and whether an item
+  raised it above the project's default. Giving out an original attachment is audited the same way; a view shown inline all the time (thumbnail, diagram) is not.
+- **Several projects in one file.** A BOM line, a structure-compare root (`PROJ:KEY`), a label or a link line of a
+  document can name items of another project the reader may read. That project is stamped from its own model and
+  items, and the file's stamp names every marked project: the header becomes
+  `X-Ariadne-Marking: AAA=internal, BBB=strictly_confidential` (levels of different models are never ranked against
+  each other), the band or page header reads "BBB: Strictly confidential; AAA: Internal" (the project standing highest
+  in its own model first), and `export.marked` is written in **each** project the file holds items of. Every such
+  entry follows the redaction of other projects (4.17): it records only what its own project contributed - the export
+  kind, the project's own item count, its own marking and the actor - and names no other project, no composite marking
+  and no file name, so a reader of one project never learns from its trail that another project is in the file or how
+  it is marked. The exporting project's entry shows its own share only. Every export of such a file thus writes one
+  entry per contributing project (small entries; only a reader of that project can export it). A line the reader cannot
+  read is not in the file and marks and audits nothing.
+- **Values that are no level** (a stored value the model does not know) count as the model's highest level, in SQL and
+  in Python; an empty value is no marking. A document at a baseline or a date carries the higher of the shown values
+  and the items' current values.
+- **File names.** A name of plain ASCII is sent as `filename="..."`; any other name gets an ASCII fallback plus
+  `filename*=UTF-8''...` (RFC 5987). The audit entry is written after the response has been built.
+- **Limits.** Reports and medini sheets take the project's highest marking (a medini sheet that names a goal or action
+  of another readable project, and a ReqIF export of a structure that reuses elements of another project, also carry
+  that project's own marking and write its share into its trail). An archive import checks the new project's key like
+  any other (2-16 letters and digits) and validates the model and
+  stores it normalised. The guard test (`tests/test_marking_guard.py`, [chapter 5](05-architecture.md)) keeps every
+  file-returning route in a registry, and calls the routes that can hold other projects' items with a structure that
+  reaches into a second project, so a new export cannot leave without the marking.
+

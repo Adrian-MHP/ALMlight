@@ -51,7 +51,7 @@ def test_demo_kpis_and_reports(db, admin):
 
     seed_demo(db)
     reports = admin.get("/projects/DEMO/reports")
-    assert {r["title"] for r in reports} == {"Project KPI overview", "Requirements status"}
+    assert {r["title"] for r in reports} == {"Project KPI overview", "Requirements status", "Effort by test situation"}
     kpi = next(r for r in reports if r["title"] == "Project KPI overview")
     data = admin.get(f"/projects/DEMO/reports/{kpi['id']}/data")
     assert all(d["ok"] for d in data.values()), data

@@ -12,6 +12,7 @@ import type {
   ReportWidget, WidgetData, DocSnapshot, DocHistory, DocStateRef, CompareResult, CommentThread, DocCollection, RecycledItem,
   NotificationList, SavedQuery, RiskOverview, Bom, WhereUsed, Plans, PlanDetail, TemplateUpdates, FileRevision, MyCheckout, DocTemplateInfo, QNode, Board, ItemWork, Timesheet, Resources, Timeline,
   EvidenceView, ChainList, ChainDetail, Shelf, RunSummary, RunListRow, RunPage, BaselineChoice, TestHistory, RunResult,
+  DerivationModelInfo, DerivationRuleInfo,
 } from "./types";
 import type { Repo } from "./types";
 import type { CaseImportReport, CiImportReport, ImportResultsReport } from "./types";
@@ -110,10 +111,10 @@ export const useRefs = itemQuery<ExternalRef[]>("refs", "/external-refs");
 export const useImpact = itemQuery<ImpactResult>("impact", "/impact");
 export const useVerification = itemQuery<VerificationInfo>("verification", "/verification");
 
-export function useTree(key: string, itemKey: string | null, content = false) {
+export function useTree(key: string, itemKey: string | null, content = false, view: string | null = null) {
   return useQuery<TreeNode>({
-    queryKey: pk(key, "tree", itemKey, content),
-    queryFn: () => api.get(`/projects/${key}/items/${itemKey}/tree${content ? "?content=true" : ""}`),
+    queryKey: pk(key, "tree", itemKey, content, view),
+    queryFn: () => api.get(`/projects/${key}/items/${itemKey}/tree${qs({ content: content || undefined, view })}`),
     enabled: !!itemKey,
   });
 }
@@ -473,9 +474,9 @@ export function useMatrix(key: string, type: string | null, field: string | null
   });
 }
 
-export function useBom(key: string, rootKey: string | null, effective: string | null) {
-  return useQuery<Bom>({ queryKey: pk(key, "bom", rootKey, effective), enabled: !!rootKey,
-    queryFn: () => api.get(`/projects/${key}/items/${rootKey}/bom${qs({ effective })}`) });
+export function useBom(key: string, rootKey: string | null, effective: string | null, view: string | null = null) {
+  return useQuery<Bom>({ queryKey: pk(key, "bom", rootKey, effective, view), enabled: !!rootKey,
+    queryFn: () => api.get(`/projects/${key}/items/${rootKey}/bom${qs({ effective, view })}`) });
 }
 
 export function useWhereUsed(key: string, itemKey: string, enabled = true) {
@@ -580,4 +581,12 @@ export function useChain(key: string, chainKey: string, variant: string | null) 
 
 export function useShelf(key: string) {
   return useQuery<Shelf>({ queryKey: pk(key, "shelf"), queryFn: () => api.get(`/projects/${encodeURIComponent(key)}/functional/shelf`) });
+}
+
+// --- derivation rules ----------------------------------------------------------------------------------------------
+
+export function useDerivationRules(key: string, enabled = true) {
+  return useQuery<{ rules: DerivationRuleInfo[]; model: DerivationModelInfo | null; limits: { proposals: number; scope: number; model_sources: number } }>({
+    queryKey: pk(key, "derivation-rules"), queryFn: () => api.get(`/projects/${key}/derivation/rules`), enabled,
+  });
 }

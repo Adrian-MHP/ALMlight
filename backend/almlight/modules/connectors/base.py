@@ -79,6 +79,10 @@ CATALOGUE: list[dict[str, Any]] = [
      "directions": ["import"], "formats": [".slx", ".slmx", ".slreqx", "Git"],
      "description": "Simulink models, System Composer architectures and Stateflow charts as surrogate items with "
                     "their Requirements Toolbox links, synchronised per branch from a connected repository."},
+    {"key": "erp", "name": "ERP handover", "vendor": "any ERP (files)", "kind": "file",
+     "directions": ["export", "import"], "formats": [".csv", ".xlsx", ".zip"],
+     "description": "Released part masters, BOM and routing as files with a column mapping; the ERP's material "
+                    "numbers come back as external references."},
     {"key": "reqif", "name": "ReqIF (DOORS, Polarion, codebeamer, …)", "vendor": "OMG standard", "kind": "file",
      "directions": ["import", "export"], "formats": [".reqif", ".reqifz"], "page": "settings",
      "description": "Requirements interchange with mapping wizard (Settings → Import / Export)."},

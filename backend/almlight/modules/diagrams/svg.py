@@ -89,7 +89,8 @@ def control(x1: float, y1: float, x2: float, y2: float, bow: float) -> tuple[flo
     return mx - dy / length * bow, my + dx / length * bow
 
 
-def render(view: dict[str, Any], *, title: bool = True) -> str:
+def render(view: dict[str, Any], *, title: bool = True, marking: Any = None) -> str:
+    """The diagram as SVG; ``marking`` (a ``Stamp``) adds a coloured band with the classification below it."""
     nodes = {n["id"]: n for n in view["nodes"]}
     xs = [n["x"] for n in view["nodes"]] or [0]
     ys = [n["y"] for n in view["nodes"]] or [0]
@@ -97,6 +98,8 @@ def render(view: dict[str, Any], *, title: bool = True) -> str:
     bottom = max((n["y"] + n["h"] for n in view["nodes"]), default=120)
     ox, oy = min(xs) - PAD, min(ys) - PAD - (26 if title else 0)
     width, height = right - ox + PAD, bottom - oy + PAD
+    band = 20 if marking is not None else 0
+    height += band
     out: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{ox:.0f} {oy:.0f} {width:.0f} {height:.0f}" '
         f'width="{width:.0f}" height="{height:.0f}" font-family="Inter, Segoe UI, Arial, sans-serif">',
@@ -153,5 +156,12 @@ def render(view: dict[str, Any], *, title: bool = True) -> str:
         if n.get("state"):
             out.append(f'<text x="{x + 10:.0f}" y="{y + h - 9:.0f}" font-size="9.5" fill="{MUTED}">'
                        f'{escape(n["state"])}</text>')
+    if marking is not None:
+        from almlight.modules.projects.marking import contrast
+
+        top = oy + height - band
+        out.append(f'<rect x="{ox:.0f}" y="{top:.0f}" width="{width:.0f}" height="{band}" fill="{marking.hex}"/>'
+                   f'<text x="{ox + width / 2:.0f}" y="{top + 14:.0f}" font-size="11" font-weight="700" '
+                   f'fill="{contrast(marking.hex)}" text-anchor="middle">{escape(marking.text)}</text>')
     out.append("</svg>")
     return "".join(out)

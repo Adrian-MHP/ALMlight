@@ -71,6 +71,36 @@ Rules:
 - Restoring an old version creates a new iteration with the old content (history is never rewritten).
 - Released items cannot be deleted (make them obsolete); other deletes are soft deletes.
 
+**Files.** Attached files are stored once per SHA-256 and never changed; the item version lists them, so every version
+keeps exactly the files it had. Rules:
+
+- Several files go in **one step**: `files` (at most 20, each below the upload limit, together below
+  `ALMLIGHT_MAX_BATCH_UPLOAD_MB`) make exactly **one** new iteration, one suspect pass over the links that depend on
+  the item and one audit entry that names every file. It is all or nothing: a file that is too large, empty, or that
+  says it is a PNG, JPEG, GIF or WebP image and is none refuses the whole upload and nothing is attached. All of
+  that is checked **before the first file is stored**, so a refused batch leaves nothing in the content store. A
+  frozen item refuses (423), a reader is refused (403), a non-member gets 404. A file of the item that someone else
+  has checked out is not touched by new files (replacing or removing it stays blocked). The single `file` field works
+  as before, with one addition: it has the same image check - a file that says it is a PNG, JPEG, GIF or WebP image
+  and is none is refused (422) and stored nowhere. Only the header is read, by the four accepted readers alone.
+- **A hash is never a path.** The content store is addressed by SHA-256 and a path is only ever built from a
+  lower-case hex value of exactly 64 characters; anything else (`/etc/passwd`, `../..`) is `404`, for the download as
+  for the thumbnail. That matters because attachment metadata is also data that comes in from outside: **importing a
+  project archive** (admin only) refuses an archive in which an attachment's hash is not a SHA-256 or is not among
+  the archive's own `blobs` list, with `422` and before anything is created.
+- **Thumbnails** (`GET .../attachments/{id}/thumbnail?size=128|256|512`, `?version=` for an older version) are derived
+  from the original, JPEG, cached by the original's hash and the size below the data directory, and made on first
+  request. The original is never replaced and keeps its hash and its metadata (evidence); only the thumbnail has no
+  EXIF, GPS or colour profile, and the camera orientation is applied to it. Only PNG, JPEG, GIF and WebP have one (the
+  first frame of an animation); anything else, SVG included, is `415` - SVG is never rendered. More than 64 megapixels
+  is `413` (for a JPEG, which the decoder scales down while it reads) and more than 32 megapixels for PNG, GIF and
+  WebP, which are decoded in full; the pixel count is read from the header before anything is decoded, so a
+  decompression bomb costs nothing. Decoding is bounded: at most **two images are decoded at the same time** in the
+  process; a further request waits a few seconds and then gets `503` with `Retry-After` (a thumbnail that is already
+  cached needs no slot). The image is reduced first and the camera orientation is applied to the small result. The
+  answer is `Cache-Control: no-store`, like the rest of the API: a photo does not stay in a browser cache after
+  sign-out. Reading needs the viewer role in the project; the attachment is looked up in the item of that project only.
+
 ## 4.4 Links and traceability
 
 A **link** is typed and directed. Convention: **the source depends on the target**
@@ -165,7 +195,8 @@ write new versions through the normal lifecycle rules and move the merge base fo
 A **report** belongs to a project, is shared or private, and holds an ordered list of widgets (KPI, chart, table,
 trend, coverage, matrix, maturity, text, and the KPIs reuse rate, change lead time, re-test effort and module/variant
 ratio). Widgets select items with the same filters as the item list (types, states, fields, text, owner, suspect,
-variant) and are evaluated on demand (see ADR-0014). KPI, chart and table widgets count, group, sort and cut in the
+variant, and the query language with conditions on linked items; KPIs can also sum or average a number field,
+[12.12](12-engineering-backbone.md#1212-report-filters-and-sums)) and are evaluated on demand (see ADR-0014). KPI, chart and table widgets count, group, sort and cut in the
 database (0.13.1): they never load an item's description, so a report over tens of thousands of items with long rich
 text stays fast and bounded in memory. A **variant** filter needs each item's applicability expression and therefore
 evaluates item by item; it gives the same numbers. Stacked chart segments follow the order of an enum field's
@@ -224,3 +255,23 @@ addition carry an **open role** (`projects.open_role`: viewer, contributor, revi
 holds it without being a member, and where both apply the higher role counts. It serves example projects and
 company-wide read access; members only is the default. Resource planning and notifications still use explicit
 members. The change is a manager action and is recorded in the audit trail.
+
+## 4.18 Information classification (marking)
+
+A project can carry a **marking** — a label such as *confidential* that says how the information in it is to be
+handled (ISO/IEC 27001 Annex A 5.13). It is **labelling, not access control**: roles and membership (4.17) still decide
+who may read and export; the marking only travels with what is read.
+
+- **Levels** are model data: the template block `markings: [{key, label, color, text?}]`, lowest level first, at most
+  10, colour from a fixed palette ([chapter 7](07-configuration-guide.md)).
+- **Project default**: the nullable column `projects.marking` holds a level key; NULL means unmarked, and an unmarked
+  project behaves exactly as before. Setting it is a manager action (`PUT /projects/{k}/marking`), audited as
+  `project.marking_changed`.
+- **Item marking** (optional): the model binds an enum field of its item types with `semantics.marking_field`; its
+  option keys are level keys. The item keeps the value in its ordinary fields and versions; there is no extra table.
+- **Effective marking**: what leaves the system in a file carries the *highest* of the project default and the
+  markings of the items in that file, in the order of the levels. A level in use (default, item value, older version)
+  cannot be removed from the model.
+- Shown in the UI as a banner at the top and bottom of every project page and a badge on an item; stamped on every
+  export and audited as `export.marked` ([chapter 9](09-api-and-integrations.md), ADR-0050).
+

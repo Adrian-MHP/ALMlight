@@ -5,7 +5,7 @@ headers/footers with logo, a cover page. Placeholders anywhere in the body, tabl
 boxes are filled at export:
 
     {{title}} {{key}} {{version}} {{state}} {{project}} {{project_name}} {{source}} {{variant}} {{date}}
-    {{author}} {{product}}
+    {{author}} {{product}} {{marking}}
 
 A paragraph holding only ``{{toc}}`` becomes a table of contents, one holding only ``{{content}}`` receives the
 document (introduction and items); without it the content is appended at the end. Styles the export needs and the
@@ -23,7 +23,7 @@ from typing import Any
 
 PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 KNOWN = ("title", "key", "version", "state", "project", "project_name", "source", "variant", "date", "author",
-         "product", "toc", "content")
+         "product", "marking", "toc", "content")
 MAX_TEMPLATE = 10 * 1024 * 1024
 MAX_UNPACKED = 80 * 1024 * 1024
 DOCX_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
@@ -108,6 +108,48 @@ def inspect(content: bytes) -> dict[str, Any]:
                     found.append(m.group(1))
     return {"placeholders": found, "unknown": [f for f in found if f not in KNOWN],
             "has_content": "content" in found, "has_toc": "toc" in found}
+
+
+def uses(doc: Any, name: str) -> bool:
+    """Whether a placeholder ``{{name}}`` stands anywhere in the body, a header or a footer."""
+    from docx.oxml.ns import qn
+
+    return any(m.group(1) == name for part in _parts(doc) for p in part.iter(qn("w:p"))
+               for m in PLACEHOLDER.finditer(_text(p)))
+
+
+def add_marking(doc: Any, text: str, hex_color: str) -> None:
+    """The marking as a coloured band paragraph at the top of every header and the bottom of every footer (the first
+    page's and the even pages' too where the document has them). A section whose header or footer is linked to the
+    previous one shows that one."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt, RGBColor
+
+    from almlight.modules.projects.marking import contrast
+
+    fg = RGBColor.from_string(contrast(hex_color).lstrip("#").upper())
+    odd_even = doc.settings.odd_and_even_pages_header_footer
+    for n, section in enumerate(doc.sections):
+        parts = [(section.header, True), (section.footer, False)]
+        if section.different_first_page_header_footer:
+            parts += [(section.first_page_header, True), (section.first_page_footer, False)]
+        if odd_even:
+            parts += [(section.even_page_header, True), (section.even_page_footer, False)]
+        for hf, top in parts:
+            if n > 0 and hf.is_linked_to_previous:
+                continue
+            first = hf.paragraphs[0]
+            p = first.insert_paragraph_before() if top else hf.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            run = p.add_run(text)
+            run.bold, run.font.size, run.font.color.rgb = True, Pt(9), fg
+            shade = OxmlElement("w:shd")
+            shade.set(qn("w:val"), "clear")
+            shade.set(qn("w:color"), "auto")
+            shade.set(qn("w:fill"), hex_color.lstrip("#").upper())
+            p._p.get_or_add_pPr().append(shade)
 
 
 def fill(doc: Any, values: dict[str, str]) -> None:
@@ -287,6 +329,8 @@ def sample_template(product: str) -> bytes:
     hp = section.header.paragraphs[0]
     hp.text = "{{project_name}} — {{title}}"
     hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    mark = section.header.add_paragraph("{{marking}}")  # empty unless the project is marked
+    mark.alignment = WD_ALIGN_PARAGRAPH.CENTER
     fp = section.footer.paragraphs[0]
     fp.text = "{{key}} · Version {{version}} · {{state}} · {{date}} · Page "
     fld = OxmlElement("w:fldSimple")

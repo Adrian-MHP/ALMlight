@@ -5,7 +5,7 @@ import {
 } from "@mantine/core";
 import {
   IconArrowDown, IconArrowUp, IconBookmark, IconColumns, IconDeviceFloppy, IconDots, IconDownload, IconEdit, IconEye,
-  IconEyeOff, IconLayoutSidebarRight, IconLink, IconPlayerPlay, IconPlus, IconRoute, IconTarget, IconTrash,
+  IconBulb, IconEyeOff, IconLayoutSidebarRight, IconLink, IconPlayerPlay, IconPlus, IconPrinter, IconRoute, IconTarget, IconTrash,
 } from "@tabler/icons-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, downloadUrl, qs } from "@/api/client";
@@ -14,12 +14,14 @@ import type { FieldDef, Item, QNode, QueryState, SavedQuery } from "@/api/types"
 import { AssignToRunsDialog } from "@/components/AssignToRunsDialog";
 import { BulkModal, type BulkAction } from "@/components/BulkEdit";
 import { ItemPreview } from "@/components/ItemPreview";
+import { PrintLabelsDialog } from "@/components/PrintLabelsDialog";
 import { ItemLink, StateBadge, TypeBadge } from "@/components/badges";
 import { PageHeader } from "@/components/PageHeader";
 import { QueryBar } from "@/components/QueryBar";
 import { downloadFile } from "@/components/RunParts";
 import { fmtRelative, fmtValue } from "@/lib/format";
 import { legacyToConditions, queryFields, topLeaves } from "@/lib/queryFields";
+import { DeriveDialog } from "./DeriveDialog";
 import { ItemFormModal } from "./ItemFormModal";
 import { useProjectCtx } from "./ProjectLayout";
 import { tx } from "@/lib/i18n";
@@ -125,6 +127,8 @@ export function ItemsPage() {
   // --- selection & bulk ---------------------------------------------------------------------------------
   const [bulk, setBulk] = useState<BulkAction | null>(null);
   const [assigning, setAssigning] = useState(false);
+  const [deriving, setDeriving] = useState(false);
+  const [labeling, setLabeling] = useState(false);
   const pageKeys = data?.items.map((i) => i.key) ?? [];
   const allOnPage = pageKeys.length > 0 && pageKeys.every((k) => selected.has(k));
   const someOnPage = pageKeys.some((k) => selected.has(k));
@@ -225,9 +229,11 @@ export function ItemsPage() {
                   <Button size="xs" variant="light" leftSection={<IconRoute size={14} />} onClick={() => setBulk("transition")} data-testid="bulk-state">{tx("Change status")}</Button>
                   {model.releaseType && <Button size="xs" variant="light" leftSection={<IconTarget size={14} />} onClick={() => setBulk("plan")} data-testid="bulk-plan">{tx("Plan")}</Button>}
                   <Button size="xs" variant="light" leftSection={<IconLink size={14} />} onClick={() => setBulk("link")} data-testid="bulk-link-open">{tx("Link")}</Button>
+                  {(!!model.config.derivation_rules?.length || !!model.config.derivation_model) && <Button size="xs" variant="light" leftSection={<IconBulb size={14} />} onClick={() => setDeriving(true)} data-testid="bulk-derive">{tx("Derive…")}</Button>}
                   {canAssign && <Button size="xs" variant="light" leftSection={<IconPlayerPlay size={14} />} onClick={() => setAssigning(true)} data-testid="bulk-assign-runs">{tx("Add to test runs")}</Button>}
                 </>
               )}
+              <Button size="xs" variant="light" leftSection={<IconPrinter size={14} />} onClick={() => setLabeling(true)} data-testid="bulk-labels">{tx("Print labels")}</Button>
               <Menu position="bottom-end">
                 <Menu.Target><Button size="xs" variant="default" rightSection={<IconDots size={14} />} data-testid="bulk-more">{tx("More")}</Button></Menu.Target>
                 <Menu.Dropdown>
@@ -307,6 +313,15 @@ export function ItemsPage() {
         <AssignToRunsDialog opened={assigning} onClose={() => setAssigning(false)} onDone={() => { setSelected(new Set()); setAllMatching(false); }}
           selection={allMatching ? { query: { q: query.q || undefined, conditions: query.conditions }, types: selectionTypes, count: selectionCount }
             : { keys: [...selected], types: selectionTypes, count: selectionCount }} />
+      )}
+      {deriving && (
+        <DeriveDialog onClose={() => setDeriving(false)} onDone={() => { setSelected(new Set()); setAllMatching(false); }}
+          scope={allMatching ? { query: { q: query.q || undefined, conditions: query.conditions, types: selectionTypes.length ? selectionTypes : undefined } } : { keys: [...selected] }}
+          scopeText={tx("Scope: {n} selected item(s)", { n: selectionCount })} />
+      )}
+      {labeling && (
+        <PrintLabelsDialog opened onClose={() => setLabeling(false)} scopeText={tx("{n} item(s) selected", { n: selectionCount })}
+          source={allMatching ? { query: { q: query.q || undefined, conditions: query.conditions, types: selectionTypes.length ? selectionTypes : undefined } } : { keys: [...selected] }} />
       )}
       <BulkModal projectKey={key} model={model} action={bulk} onClose={() => setBulk(null)}
         onDone={() => { setSelected(new Set()); setAllMatching(false); }}

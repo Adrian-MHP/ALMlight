@@ -29,6 +29,7 @@ from xml.etree import ElementTree as ET
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
+from almlight.core import xmltext
 from almlight.core.db import utcnow
 from almlight.core.errors import Conflict, NotFound, ValidationFailed
 from almlight.core.schemas import UserDirectory
@@ -40,6 +41,7 @@ from almlight.modules.items.lifecycle import ensure_editable, state_def
 from almlight.modules.items.models import DEFER_HEAVY, Item, ItemVersion
 from almlight.modules.links.models import Link
 from almlight.modules.projects.access import SYSTEM_READER, Viewer, may_read, redacted_ref
+from almlight.modules.projects.marking import Stamp
 from almlight.modules.projects.models import Project
 from almlight.modules.verification.models import RESULTS, SOURCES, TestRecord
 from almlight.modules.workflow.models import WorkflowEvent
@@ -572,7 +574,7 @@ def _junit_names(index: _CaseIndex, project: Project, tc: Item) -> dict[str, str
         n += 1
 
 
-def export_junit(db: Session, project: Project, run: Item) -> bytes:
+def export_junit(db: Session, project: Project, run: Item, marking: Stamp | None = None) -> bytes:
     """Serialise a test run as JUnit XML (UTF-8, with XML declaration) — the counterpart of :func:`import_junit`.
 
     Result mapping (JUnit has only passed / failed / error / skipped, so ``type`` marks what it cannot express):
@@ -606,7 +608,8 @@ def export_junit(db: Session, project: Project, run: Item) -> bytes:
     root = ET.Element("testsuites", {"name": suite_name, **counts})
     suite = ET.SubElement(root, "testsuite", {"name": suite_name, **counts,
                                               "timestamp": started.strftime("%Y-%m-%dT%H:%M:%S")})
-    props = {"run": run.key, **{k: run.fields.get(k) for k in ("build", "environment", "variant")}}
+    props = {"run": run.key, **{k: run.fields.get(k) for k in ("build", "environment", "variant")},
+             "marking": marking.text if marking else None}
     holder = ET.SubElement(suite, "properties")
     for name, value in props.items():
         if value:
@@ -626,6 +629,7 @@ def export_junit(db: Session, project: Project, run: Item) -> bytes:
             ET.SubElement(case, "error", {"type": "blocked", **({"message": comment} if comment else {})})
         elif record.result != "passed":
             ET.SubElement(case, "skipped", {"type": "not_run", "message": "not run"})
+    xmltext.clean_tree(root)  # also what the helpers above did not see (the test cases' names)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 

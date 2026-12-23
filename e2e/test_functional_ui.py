@@ -135,8 +135,8 @@ def test_navigation_group_with_the_three_entries(page: Page):
 
 
 # the menu of a project that hides the pages its story does not need, in order (hidden_pages of the model)
-TRIMMED_NAV = ["dashboard", "items", "documents", "structure", "architecture", "traceability", "evidence", "chains",
-               "shelf", "changes", "verification", "risks", "variants", "baselines", "plans", "reports", "settings"]
+TRIMMED_NAV = ["dashboard", "items", "documents", "structure", "structure-compare", "architecture", "traceability",
+               "evidence", "chains", "shelf", "changes", "verification", "risks", "variants", "baselines", "plans", "reports", "settings"]
 TRIMMED_HIDDEN = ["activity", "code", "connectors", "timeline", "boards", "timesheet"]
 
 

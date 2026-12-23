@@ -46,5 +46,11 @@
 | [0042](0042-regression-across-runs-and-releases.md) | Regression across runs and releases: a result history, a selection from earlier runs, assignment to several runs and a release roll-up | accepted |
 | [0043](0043-connectors-recognise-existing-items-and-read-paged-servers.md) | Connectors recognise items that exist already (previewed, conservative, text must agree) and read paged servers page by page within a budget | accepted |
 | [0044](0044-simulink-connector-model-lines-and-version-aware-surrogates.md) | Simulink connector: model lines per branch, version-aware surrogates, keys that must exist, protected states | accepted |
+| [0045](0045-derivation-rules-as-template-data.md) | Derivation rules as template data, with an own apply path and `ExternalRef` provenance | accepted |
+| [0046](0046-conditions-on-the-far-end-of-a-link.md) | Conditions on the far end of a link (same project, depth 2) and report filters in the query language, with sum / average | accepted |
+| [0047](0047-several-structures-over-the-same-items.md) | Several structures over the same items: views, compare and accountability check, derive by reference; the catalogue boundary moves from "—" to "◐" | accepted |
+| [0048](0048-language-model-proposals-fill-slots-of-a-fixed-structure.md) | Language-model proposals fill the text slots of a structure the template fixes; local-only projects refuse cloud models | accepted |
+| [0049](0049-erp-handover-as-files-with-numbers-as-external-references.md) | ERP handover as files with a column mapping; the ERP's numbers come back as external references without a new item version | accepted |
+| [0050](0050-marking-is-labelling-not-access-control.md) | Marking is labelling, not access control: a project default and an optional item marking, the highest one stamped on every export, giving it out audited | accepted |
 
 Format: context → decision → consequences. New decisions get the next number; superseded ones stay with a note.

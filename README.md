@@ -62,6 +62,13 @@ ALMlight.)*
   the picture as SVG. An element lives in the model and may appear on many diagrams; taking it off one changes
   nothing. Diagrams are items, so they have versions, approvals and baselines
   ([guide](docs/20-architecture-diagrams.md)).
+- **Derivation rules**: engineering knowledge written down in the model — which functions a class of component
+  realises, which requirements follow, which test skeleton a requirement kind needs — becomes exact proposals over a
+  structure or a query. Nothing is written until a person has seen the preview and applies it; every derived item
+  keeps its rule, sources and confirming person, and a re-run never overwrites what a person changed. A language
+  model may fill the text slots of a structure the template fixes, locally only where a project demands it
+  ([guide](docs/24-derivation-rules.md), [ADR-0045](docs/adr/0045-derivation-rules-as-template-data.md),
+  [ADR-0048](docs/adr/0048-language-model-proposals-fill-slots-of-a-fixed-structure.md)).
 - **Live documents**: specifications assembled from individually versioned items, with a release guard.
 - **Workflows and approvals**: configurable lifecycles, approvals by role with the four-eyes rule and electronic
   signatures, and an approval inbox.
@@ -96,7 +103,10 @@ ALMlight.)*
   after mitigation, mitigation traceability and residual-risk acceptance with e-signature.
 - **Queries like Polarion**: query builder with chips for any field, link, date, user or plan (*is / is not*,
   Any/None, periods), OR/AND groups across fields with NOT, a query language to copy, paste and edit, configurable
-  columns incl. custom fields, sorting, a preview pane, and saved views with their columns.
+  columns incl. custom fields, sorting, a preview pane, and saved views with their columns. A condition may look at
+  the far end of a link (requirements verified by an analysis, not by a test), and report widgets filter with the
+  same language and sum or average a number field
+  ([ADR-0046](docs/adr/0046-conditions-on-the-far-end-of-a-link.md)).
 - **Bulk edit**: select rows or the whole result and edit fields or owner, change the status, plan, link, watch or
   delete — with a per-item preview of what will change and what is skipped and why.
 - **Kanban boards**: any items, columns and swimlanes by status, owner, plan, type or field, WIP limits; dragging a
@@ -118,16 +128,33 @@ ALMlight.)*
   states and a REST API) — every import previewed, repeatable, conflicts reported instead of overwritten; a
   SysML import links to a requirement the project already has instead of duplicating it, and reads paged servers
   within a size and time budget.
+  A file-based **ERP handover** gives released part masters, the bill of materials and routings to the ERP in the
+  layout it expects, and takes the ERP's material numbers back as external references
+  ([guide](docs/17-code-and-connectors.md#177-erp-handover),
+  [ADR-0049](docs/adr/0049-erp-handover-as-files-with-numbers-as-external-references.md)).
 - **AI assistant**: a chat inside the project that answers from its data — which requirements have no test case,
   what a change would affect, a summary of the open change requests — and *proposes* changes (new items, edits,
   links, comments) that you apply or discard after seeing the exact preview. It reads with your permissions, and
   what it applies becomes a normal, versioned, audited change. Pick the model per conversation: Azure OpenAI, or a
-  local one (Ollama) so that nothing leaves the machine ([guide](docs/19-ai-assistant.md)).
+  local one (Ollama) so that nothing leaves the machine; a project can forbid cloud models altogether
+  ([guide](docs/19-ai-assistant.md)).
 - **English and German**: the whole interface, the labels of the information model (translated per customer),
   server messages, notifications, e-mail digests and document exports follow the user's language.
 - **Workflow viewer**: every item shows its state diagram with the path taken and the transitions possible now.
 - **Bill of materials**: multi-level BOM with quantities, units, find numbers, date effectivity, rolled-up totals,
-  Excel/CSV export and where-used across projects.
+  Excel/CSV export and where-used across projects. A structure comes in from a spreadsheet with its levels and line
+  attributes (preview first, all or nothing), or line by line next to the photos taken at the bench. Mass, cost or
+  any number field rolls up over the structure with gaps flagged, never counted as zero. **Several structures over
+  the same items** (engineering, manufacturing, service) are views of one model; one is derived from another by
+  reference, and a compare shows per item where they differ
+  ([guide](docs/12-engineering-backbone.md#127-bill-of-materials-effectivity-and-where-used),
+  [ADR-0047](docs/adr/0047-several-structures-over-the-same-items.md)).
+- **Labels and bench capture**: print item labels with a QR code that opens the item, from a selection, a query or a
+  structure; capture a line and several photos in one step, with a gallery and thumbnails
+  ([guide](docs/12-engineering-backbone.md#1213-item-labels-with-qr-codes)).
+- **Information classification**: a project default and an optional marking per item; the highest one is shown in a
+  banner and stamped on every export, and giving out a marked export is audited. It is labelling, not access
+  control ([ADR-0050](docs/adr/0050-marking-is-labelling-not-access-control.md)).
 - **File management**: check-out/check-in with file revisions, revision history and preview; items with
   checked-out files cannot be released.
 - **Notifications**: watch items and documents, @mentions, owner and approval notifications, live toasts and e-mail
@@ -278,7 +305,8 @@ calculator.
 | [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
 | [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
 | [Safety & security library](docs/23-safety-security-library.md) | Five process templates oriented to ISO 26262, ISO/SAE 21434, IEC 62443 and IEC 61508: chains, rating tables to calibrate, gap queries, limits |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0043 |
+| [Derivation rules](docs/24-derivation-rules.md) | Engineering knowledge as rules in the model: exact proposals over a structure or a query, applied by a person, with provenance |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0050 |
 
 ## Technology
 
@@ -295,15 +323,42 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 1059 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 1708 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 150 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 180 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.14.0: **a MATLAB/Simulink connector** with the scope of Polarion's (R26.12) — models saved by MATLAB R2026a
+Version 0.15.0: **structures, derivation and labelling** — a product structure comes in from a spreadsheet with its
+levels and line attributes (quantity, unit, find number; preview first, all or nothing, the BOM export reads back
+unchanged), is added to line by line with the quantity in the same step and several photos at once with a gallery,
+and rolls mass, cost or any number field up the assemblies, with missing values flagged and never counted as zero;
+**several structures over the same items** (engineering, manufacturing, service) are views of one model, one is
+derived from another by reference or through a link, and a compare lists per item where two of them differ
+([guide](docs/12-engineering-backbone.md#127-bill-of-materials-effectivity-and-where-used),
+[ADR-0047](docs/adr/0047-several-structures-over-the-same-items.md)). **Derivation rules** turn engineering knowledge
+written in the process template into exact proposals over a structure or a query — applied only by a person, with
+provenance and safe re-runs — and a language model may fill the text slots of a structure the template fixes, local
+models only where a project demands it, with limits on concurrent model runs
+([guide](docs/24-derivation-rules.md), [ADR-0045](docs/adr/0045-derivation-rules-as-template-data.md),
+[ADR-0048](docs/adr/0048-language-model-proposals-fill-slots-of-a-fixed-structure.md)). Queries can test the far end
+of a link, and report widgets filter with the query language and sum a number field
+([ADR-0046](docs/adr/0046-conditions-on-the-far-end-of-a-link.md)). Item **labels with a QR code** print from a
+selection, a query or a structure ([guide](docs/12-engineering-backbone.md#1213-item-labels-with-qr-codes)); an
+**ERP handover** exports released part masters, the BOM and routings as files and takes the ERP's numbers back as
+external references ([guide](docs/17-code-and-connectors.md#177-erp-handover),
+[ADR-0049](docs/adr/0049-erp-handover-as-files-with-numbers-as-external-references.md)); and an **information
+classification** (marking) is shown as a banner and stamped on every export, which is audited when given out — a label,
+not access control ([ADR-0050](docs/adr/0050-marking-is-labelling-not-access-control.md)). Uploads, stored-file hashes,
+image decoding, archive import, the ERP baseline walk and language-model calls were hardened along the way (a batch limit,
+a cap on concurrent image decoding, checked file hashes, a concurrency limit per person, local-only checks per model). New
+settings: `ALMLIGHT_OLLAMA_LOCAL`, `ALMLIGHT_MODEL_CALLS_MAX` / `_PER_USER` and `ALMLIGHT_MAX_BATCH_UPLOAD_MB`
+([operations](docs/08-operations.md)); `compose.yaml` and `.env.example` now also pass `ALMLIGHT_MAX_IMAGE_MB`,
+`ALMLIGHT_SESSION_HOURS`, `ALMLIGHT_OIDC_SCOPES` and `ALMLIGHT_OIDC_USERNAME_CLAIM`. One database migration
+(`f8a9b0c1d2e3`): a single nullable column `projects.marking` with no backfill, so existing projects stay unmarked and
+nothing changes for them until a manager sets a level; it downgrades cleanly. Version 0.14.0: **a MATLAB/Simulink connector** with the scope of Polarion's (R26.12) — models saved by MATLAB R2026a
 or R2026b, System Composer architectures, Stateflow charts and test harnesses become surrogate items, linked to the
 requirements they implement or verify through the Requirements Toolbox link sets. A manager configures *model lines*
 (a `.slx` file on a branch of a connected repository), the scope, the mapping and the **protected workflow states**

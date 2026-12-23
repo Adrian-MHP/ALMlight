@@ -9,10 +9,11 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
-from almlight.core.deps import current_user
+from almlight.core.deps import current_user, ui_locale
 from almlight.core.errors import NotFound
 from almlight.core.schemas import Ok, UserDirectory
 from almlight.modules.identity.models import User
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.reports import kpis, service
 from almlight.modules.reports.models import Report
@@ -92,18 +93,23 @@ def report_data(project_key: str, report_id: uuid.UUID, user: User = Depends(cur
 def preview_widget(project_key: str, widget: Widget, user: User = Depends(current_user),
                    db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
+    service.check_widget(project, widget)  # an invalid filter or value field is a 422, not a widget error
     return service.evaluate(db, project, widget, viewer=user)
 
 
 @router.get("/reports/{report_id}/export.xlsx")
 def export_report(project_key: str, report_id: uuid.UUID, user: User = Depends(current_user),
-                  db: Session = Depends(get_db)) -> Response:
+                  db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     report = service.get_report(db, project, user, report_id)
     safe = "".join(ch if ch.isalnum() else "-" for ch in report.title)[:40]
-    return Response(service.export_xlsx(db, project, report, viewer=user),
-                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{project.key}-{safe}-{date.today()}.xlsx"'})
+    # a report aggregates over the project's items (and lists some): it carries the highest marking of the project
+    stamp = marking.effective(db, project, whole_project=True, locale=locale)
+    return marking.deliver(db, project, user, service.export_xlsx(db, project, report, viewer=user, marking=stamp),
+                           f"{project.key}-{safe}-{date.today()}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           kind="report.xlsx", stamp=stamp,
+                           count=marking.project_item_count(db, project) if stamp else 0)
 
 
 @router.get("/kpis/{name}", summary="KPI data for BI tools: reuse | change-lead-time | retest-effort | variant-ratio")

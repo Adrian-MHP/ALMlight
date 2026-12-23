@@ -12,10 +12,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
-from almlight.core.deps import current_user
+from almlight.core.deps import current_user, ui_locale
 from almlight.core.schemas import Ok
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.vcs import service
 from almlight.modules.vcs.models import Repository
@@ -163,13 +164,16 @@ def file(project_key: str, repo_id: uuid.UUID, path: str, ref: str | None = None
 
 @router.get("/repositories/{repo_id}/raw", summary="Download a file")
 def raw(project_key: str, repo_id: uuid.UUID, path: str, ref: str | None = None,
-        user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+        user: User = Depends(current_user), db: Session = Depends(get_db),
+        locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     data, name = service.raw_file(service.get_repo(db, project, repo_id), ref, path)
     ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
-    return Response(data, media_type=ctype, headers={"Content-Disposition": f'attachment; filename="{safe}"',
-                                                     "Content-Security-Policy": "default-src 'none'; sandbox"})
+    # a file of a connected repository is no item: it carries the project's default marking, header and audit only
+    return marking.deliver(db, project, user, data, safe, ctype, kind="repository-file",
+                           stamp=marking.project_stamp(project, locale), count=1,
+                           extra={"Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @router.get("/items/{item_key}/revisions", summary="Linked revisions, branches and pull requests of an item")

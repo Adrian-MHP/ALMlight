@@ -21,6 +21,8 @@ from almlight.core import i18n
 from almlight.modules.identity.models import User
 from almlight.modules.io import document_export, xlsx_safe
 from almlight.modules.items.models import Item
+from almlight.modules.projects import marking as marking_mod
+from almlight.modules.projects.marking import Stamp
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import export
 from almlight.modules.verification.limits import MAX_RUN_PDF
@@ -50,6 +52,13 @@ def _text(value: Any, limit: int = MAX_CELL_TEXT, marker: str = "") -> str:
 def render_run_report(db: Session, project: Project, run: Item, *, steps: str = "failed", locale: str | None = None,
                       user: User) -> bytes:
     """The report as PDF bytes. ``steps``: ``failed`` (steps of failed and blocked tests), ``all`` or ``none``."""
+    return render_run_report_marked(db, project, run, steps=steps, locale=locale, user=user)[0]
+
+
+def render_run_report_marked(db: Session, project: Project, run: Item, *, steps: str = "failed",
+                             locale: str | None = None, user: User) -> tuple[bytes, Stamp | None, int]:
+    """The report and the information classification it carries (a band across the top and bottom of every page):
+    ``(PDF bytes, marking or None, test cases in the report)``."""
     import io
 
     from reportlab.lib import colors
@@ -65,6 +74,7 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
     if records > MAX_RUN_PDF:
         raise xlsx_safe.refuse("too_large", f"The run has more than {MAX_RUN_PDF} test cases - export it as Excel")
     model = export.run_export_model(db, project, run, steps=steps != "none", for_pdf=True, viewer=user)
+    stamp = export.marking_stamp(db, project, model, locale)
     t = lambda text, **kw: i18n.t(locale, text, **kw)  # noqa: E731
     document_export._register_fonts()  # noqa: SLF001 — shared with the document export
     f = document_export._FONT  # noqa: SLF001
@@ -189,6 +199,7 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
         canvas.drawString(18 * mm, 287 * mm, f"{project.key} - {run_info['key']} - {t('Test report')}")
         canvas.drawRightString(192 * mm, 10 * mm, f"{PRODUCT} {__version__} - " + t("page {n}", n=doc.page))
         canvas.restoreState()
+        marking_mod.draw_page_bands(canvas, stamp, f["bold"], 210 * mm, 297 * mm)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=18 * mm,
@@ -197,4 +208,4 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
         doc.build(story, onFirstPage=on_page, onLaterPages=on_page)
     except LayoutError:  # a cell that no page can hold: the report cannot be laid out, say so instead of failing
         raise xlsx_safe.refuse("too_large", "The report cannot be laid out - export the run as Excel") from None
-    return buf.getvalue()
+    return buf.getvalue(), stamp, len(model["records"])

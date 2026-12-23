@@ -16,6 +16,7 @@ import { ItemPage } from "./pages/project/ItemPage";
 import { DocumentsPage } from "./pages/project/DocumentsPage";
 import { DocumentView } from "./pages/project/DocumentView";
 import { CompareView } from "./pages/project/document/CompareView";
+import { ComparePage } from "./pages/project/ComparePage";
 import { StructurePage } from "./pages/project/StructurePage";
 import { ArchitecturePage } from "./pages/project/ArchitecturePage";
 import { DiagramEditor } from "./pages/project/DiagramEditor";
@@ -66,6 +67,7 @@ export const router = createBrowserRouter([
           { path: "documents/:specKey", element: <DocumentView /> },
           { path: "documents/:specKey/compare", element: <CompareView /> },
           { path: "structure", element: <StructurePage /> },
+          { path: "structure-compare", element: <ComparePage /> },
           { path: "architecture", element: <ArchitecturePage /> },
           { path: "architecture/:diagramKey", element: <DiagramEditor /> },
           { path: "traceability", element: <TraceabilityPage /> },

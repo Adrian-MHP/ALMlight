@@ -10,7 +10,7 @@ import {
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, ApiError, downloadUrl } from "@/api/client";
+import { api, ApiError, downloadUrl, fileNameOf } from "@/api/client";
 import { pk, useProjectMutation, useRepos } from "@/api/hooks";
 import type { ConnectorResult, ConnectorInfo, SimulinkLine, SimulinkSettings, SysmlSettings } from "@/api/types";
 import { ItemPicker } from "@/components/ItemPicker";
@@ -20,6 +20,7 @@ import { fmtDateTime } from "@/lib/format";
 import { NO_FILL } from "@/lib/forms";
 import { locale, tm, tx } from "@/lib/i18n";
 import { useProjectCtx } from "./ProjectLayout";
+import { ErpHandover } from "./ErpHandover";
 
 /** Simulink: ``line`` synchronises a model line from Git, without one a model is uploaded. */
 type Wizard = { system: "ea" | "medini" | "sysml" | "simulink"; kind?: "hara" | "fmea"; title: string; line?: SimulinkLine; cleanup?: boolean };
@@ -63,6 +64,7 @@ export function ConnectorsPage() {
         <SimulinkCard info={info("simulink")}
           onSync={(line, cleanup) => setWizard({ system: "simulink", line, cleanup, title: tx("Synchronise model line {name}", { name: line.name }) })}
           onUpload={(cleanup) => setWizard({ system: "simulink", cleanup, title: tx("Import a Simulink model") })} />
+        <ErpHandover />
         <ToolCard icon={<IconPlugConnected size={22} />} name="ReqIF" vendor="DOORS · Polarion · codebeamer · OEM portals" info={info("reqif")}
           description={tx("Requirements interchange with the mapping wizard; re-imports update the same items.")}>
           <Button component={Link} to={`/p/${key}/settings?tab=io`} variant="light" size="xs">{tx("Open Import / Export")}</Button>
@@ -498,7 +500,7 @@ function WritebackModal({ onClose }: { onClose: () => void }) {
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = file!.name.replace(/\.(qea|qeax)$/i, "") + "-ariadne.qea";
+      a.download = fileNameOf(res, file!.name.replace(/\.(qea|qeax)$/i, "") + "-ariadne.qea");
       a.click();
       notifications.show({ color: "teal", message: tx("Model written: {created} created, {updated} updated, {connectors} connectors", counts) });
       onClose();

@@ -103,7 +103,7 @@ function NodeChip({ index, node, byId, fields, opened, onOpen, onChange, onSplit
             onDone={() => show(false)} />
         ) : (
           <Stack gap="xs">
-            <ConditionEditor c={node} field={byId.get(node.field)} onChange={onChange} onDone={() => show(false)} />
+            <ConditionEditor c={node} field={byId.get(node.field)} byId={byId} onChange={onChange} onDone={() => show(false)} />
             <Divider label={tx("or match another condition")} labelPosition="center" />
             <AddFilter fields={fields} inline label={tx("OR …")} testid="qor"
               onAdd={(f) => { setFocus(1); onChange(makeGroup("or", [node, newCondition(f)])); }} />
@@ -148,7 +148,7 @@ function GroupEditor({ g, byId, fields, initialEdit, onChange, onDone, onSplit }
         {back}
         {isGroup(current)
           ? <GroupEditor g={current} byId={byId} fields={fields} onChange={change} onDone={() => setEditing(null)} />
-          : <ConditionEditor c={current} field={byId.get(current.field)} onChange={change} onDone={() => setEditing(null)} />}
+          : <ConditionEditor c={current} field={byId.get(current.field)} byId={byId} onChange={change} onDone={() => setEditing(null)} />}
       </Stack>
     );
   }
@@ -232,7 +232,9 @@ const PRESETS: { label: string; values: [string | null, string | null] }[] = [
   { label: tx("Before today"), values: [null, "-1d"] },
 ];
 
-function ConditionEditor({ c, field, onChange, onDone }: { c: Condition; field?: QField; onChange: (c: Condition) => void; onDone: () => void }) {
+function ConditionEditor({ c, field, byId, onChange, onDone }: {
+  c: Condition; field?: QField; byId: Map<string, QField>; onChange: (c: Condition) => void; onDone: () => void;
+}) {
   const kind = field?.kind ?? "text";
   const neg = (
     <SegmentedControl size="xs" fullWidth value={c.not ? "not" : "is"} onChange={(v) => onChange({ ...c, not: v === "not" })}
@@ -240,6 +242,19 @@ function ConditionEditor({ c, field, onChange, onDone }: { c: Condition; field?:
       data-testid="qedit-negate" />
   );
   const header = <Text size="sm" fw={600}>{field?.label ?? c.field}</Text>;
+  if (c.op === "match") {
+    // conditions on the far end of a link: kept as they are, written and changed in the query text
+    return (
+      <Stack gap="xs">{header}
+        <SegmentedControl fullWidth size="xs" value={c.not ? "not" : "is"} onChange={(v) => onChange({ ...c, not: v === "not" })}
+          data={[{ value: "is", label: tx("Has a linked item that matches") }, { value: "not", label: tx("Has none that matches") }]}
+          data-testid="qedit-negate" />
+        <Code block data-testid="qedit-match">{nodeLabel({ ...c, not: false }, byId)}</Code>
+        <Text size="xs" c="dimmed">{tx("Conditions on the linked items are changed in the query text.")}</Text>
+        <Button size="xs" onClick={onDone}>{tx("Done")}</Button>
+      </Stack>
+    );
+  }
   if (kind === "bool") {
     return (
       <Stack gap="xs">{header}
@@ -396,7 +411,7 @@ function QueryText({ projectKey, value, onChange }: { projectKey: string; value:
       </Group>
       {error ? <Alert color="red" py={4} data-testid="qtext-error">{error}</Alert> : (
         <Text size="xs" c="dimmed">{tx("Clauses are combined with AND;")} <Code>OR</Code> {tx("between clauses or values,")} <Code>( )</Code> {tx("groups,")} <Code>NOT</Code> {tx("negates,")}
-          <Code>field:*</Code> {tx("= has a value,")} <Code>[a TO b]</Code> {tx("ranges, dates like")} <Code>-7d</Code>{tx(", users")} <Code>me</Code>.</Text>
+          <Code>field:*</Code> {tx("= has a value,")} <Code>[a TO b]</Code> {tx("ranges, dates like")} <Code>-7d</Code>{tx(", users")} <Code>me</Code>{tx(", conditions on linked items")} <Code>link.verifies.in:{"{"}state:passed{"}"}</Code>.</Text>
       )}
     </Stack>
   );

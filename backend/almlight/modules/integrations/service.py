@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from almlight.core.db import session_factory, utcnow
-from almlight.core.errors import NotFound, Unauthorized, ValidationFailed
+from almlight.core.errors import Conflict, NotFound, Unauthorized, ValidationFailed
 from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
 from almlight.modules.integrations.models import ExternalRef, IntegrationSetting, OutboxEvent, Webhook, WebhookDelivery
@@ -77,6 +77,9 @@ def delete_ref(db: Session, project: Project, actor: User, item: Item, ref_id: u
     ref = db.get(ExternalRef, ref_id)
     if ref is None or ref.item_id != item.id:
         raise NotFound("Reference not found")
+    if ref.system == "derive":  # the provenance of a derived item: a re-run would no longer know the item
+        raise Conflict("The derivation record of an item cannot be removed — it says which rule and which sources "
+                       "the item was derived from")
     db.delete(ref)
     audit.record(db, actor=actor, action="external_ref.removed", entity_type="item", entity_id=item.id,
                  project_id=project.id, summary=f"Removed {ref.system} reference from {item.key}",

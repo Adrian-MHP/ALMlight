@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Menu, Progress, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconDownload } from "@tabler/icons-react";
-import { downloadUrl } from "@/api/client";
+import { downloadUrl, fileNameOf } from "@/api/client";
 import type { RunResult } from "@/api/types";
 import { locale, tx } from "@/lib/i18n";
 
@@ -53,11 +53,11 @@ export async function downloadFile(path: string, fallbackName: string, hint?: st
       notifications.show({ color: "red", title: tx("Export failed"), message: res.status === 422 && hint ? `${message} ${hint}` : message });
       return;
     }
-    const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get("content-disposition") ?? "")?.[1];
+    const name = fileNameOf(res, fallbackName);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a");
     a.href = url;
-    a.download = name ? decodeURIComponent(name) : fallbackName;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();

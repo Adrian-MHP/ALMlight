@@ -10,6 +10,7 @@ This is the format DOORS, Polarion, codebeamer and most OEM supplier portals exc
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from xml.etree import ElementTree as ET
 
@@ -17,11 +18,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight import PRODUCT, __version__
+from almlight.core import xmltext
 from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
+from almlight.modules.projects import marking as marking_mod
 from almlight.modules.projects.access import Viewer, may_read
+from almlight.modules.projects.marking import Stamp
 from almlight.modules.projects.models import Project
 
 NS = "http://www.omg.org/spec/ReqIF/20110401/reqif.xsd"
@@ -52,13 +56,38 @@ def export_reqif(db: Session, project: Project, root: Item | None = None, *, vie
     return build_reqif(db, project, root, viewer=viewer)[0]
 
 
+@dataclass
+class Exported:
+    content: bytes
+    ext: str
+    media: str
+    stamp: Stamp | None
+    count: int
+    shares: list[marking_mod.Share] = field(default_factory=list)
+
+
+def export_marked(db: Session, project: Project, root: Item | None = None, fmt: str = "auto", *, viewer: Viewer,
+                  locale: str | None = None) -> Exported:
+    """The package with the marking of the exported items: every project whose items are in it (a structure may reuse
+    elements of another readable project, with title, description, fields and images) is stamped from its own model
+    and items, and gets its share in the audit (the highest of the project's default and their values, per project)."""
+    items = select_items(db, project, root, viewer)
+    own = [i.id for i in items if i.project_id == project.id] + ([root.id] if root is not None else [])
+    contents = [(project, own), *marking_mod.by_project(db, [i.id for i in items if i.project_id != project.id],
+                                                         skip=project.id)]
+    stamp, shares = marking_mod.of_projects(db, project, contents, locale=locale)
+    content, ext, media = export_package(db, project, root, fmt, viewer=viewer, items=items, marking=stamp)
+    return Exported(content, ext, media, stamp, len(items), shares)
+
+
 def export_package(db: Session, project: Project, root: Item | None = None,
-                   fmt: str = "auto", *, viewer: Viewer) -> tuple[bytes, str, str]:
+                   fmt: str = "auto", *, viewer: Viewer, items: list[Item] | None = None,
+                   marking: Stamp | None = None) -> tuple[bytes, str, str]:
     """``(content, extension, media type)``: a .reqifz archive when images are included (or requested)."""
     import io
     import zipfile
 
-    xml, files = build_reqif(db, project, root, viewer=viewer)
+    xml, files = build_reqif(db, project, root, viewer=viewer, items=items, marking=marking)
     if fmt == "reqifz" or (fmt == "auto" and files):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -82,8 +111,21 @@ def _readable_below(db: Session, project: Project, root: Item, structural: list[
     return sorted(out.values(), key=lambda i: (i.type_key, i.seq))
 
 
-def build_reqif(db: Session, project: Project, root: Item | None = None, *, viewer: Viewer
-                ) -> tuple[bytes, dict[str, bytes]]:
+def select_items(db: Session, project: Project, root: Item | None, viewer: Viewer) -> list[Item]:
+    """The items an export of ``root`` (or of all requirements) holds."""
+    if root is not None:
+        # a structure may reuse elements of other projects: one the viewer cannot read is not exported, nor is anything
+        # below it (as in GET /tree: the walk stops there, so no object is left without its place in the hierarchy)
+        return _readable_below(db, project, root, project.model.structural_link_types(), viewer)
+    req_types = [t.key for t in project.model.item_types if t.category == "requirement"]
+    return list(db.execute(
+        select(Item).where(Item.project_id == project.id, Item.type_key.in_(req_types), Item.deleted_at.is_(None))
+        .order_by(Item.type_key, Item.seq)
+    ).scalars().all())
+
+
+def build_reqif(db: Session, project: Project, root: Item | None = None, *, viewer: Viewer,
+                items: list[Item] | None = None, marking: Stamp | None = None) -> tuple[bytes, dict[str, bytes]]:
     from almlight.modules.images.service import EXTENSIONS
     from almlight.modules.io.rich_render import _image_info, image_bytes, xhtml_elements
 
@@ -103,16 +145,8 @@ def build_reqif(db: Session, project: Project, root: Item | None = None, *, view
     model = project.model
     now = datetime.now(UTC).isoformat()
     structural = model.structural_link_types()
-    if root is not None:
-        # a structure may reuse elements of other projects: one the viewer cannot read is not exported, nor is anything
-        # below it (as in GET /tree: the walk stops there, so no object is left without its place in the hierarchy)
-        items = _readable_below(db, project, root, structural, viewer)
-    else:
-        req_types = [t.key for t in model.item_types if t.category == "requirement"]
-        items = db.execute(
-            select(Item).where(Item.project_id == project.id, Item.type_key.in_(req_types), Item.deleted_at.is_(None))
-            .order_by(Item.type_key, Item.seq)
-        ).scalars().all()
+    if items is None:
+        items = select_items(db, project, root, viewer)
     by_id = {i.id: i for i in items}
     # Round trip: objects that came from a partner's ReqIF keep their original identifiers on export.
     from almlight.modules.integrations.models import ExternalRef
@@ -129,6 +163,8 @@ def build_reqif(db: Session, project: Project, root: Item | None = None, *, view
 
     reqif = ET.Element(_q("REQ-IF"))
     header = _sub(_sub(reqif, "THE-HEADER"), "REQ-IF-HEADER", identifier=_id(project.key, "header", now))
+    if marking is not None:  # the header's own comment element (first in the schema's sequence)
+        _sub(header, "COMMENT").text = xmltext.clean(f"{marking.text} [{marking.key}]")
     for tag, text in (("CREATION-TIME", now), ("REQ-IF-TOOL-ID", f"{PRODUCT} {__version__}"),
                       ("REQ-IF-VERSION", "1.0"), ("SOURCE-TOOL-ID", PRODUCT),
                       ("TITLE", f"{project.key} — {root.title if root else project.name}")):
@@ -250,4 +286,5 @@ def build_reqif(db: Session, project: Project, root: Item | None = None, *, view
         for it in items:
             h = _sub(children_el, "SPEC-HIERARCHY", identifier=_id("sh", it.id), last_change=now)
             _sub(_sub(h, "OBJECT"), "SPEC-OBJECT-REF").text = so_id(it.id)
+    xmltext.clean_tree(reqif)  # titles, descriptions and field values are the contributors' text
     return ET.tostring(reqif, encoding="utf-8", xml_declaration=True), files

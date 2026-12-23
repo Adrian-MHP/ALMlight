@@ -28,7 +28,7 @@ from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from almlight.core import richtext
+from almlight.core import richtext, xmltext
 from almlight.core.config import get_settings
 from almlight.core.errors import ValidationFailed
 from almlight.modules.connectors.base import ExtModel, ExtObject, ExtRelation, Suggestion
@@ -36,6 +36,7 @@ from almlight.modules.integrations.models import ExternalRef
 from almlight.modules.items.fields import keyvalue_text
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
+from almlight.modules.projects.marking import Stamp
 from almlight.modules.projects.models import Project
 
 SYSTEM = "ea"
@@ -416,7 +417,22 @@ def _links(db: Session, items: list[Item]) -> list[Link]:
                                          Link.deleted_at.is_(None))).scalars().all()
 
 
-def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
+def _attr(value: str) -> str:
+    """An XML attribute value, quoted, without the characters XML 1.0 forbids (a title may hold any text)."""
+    return quoteattr(xmltext.clean(value))
+
+
+def _comment_text(text: str) -> str:
+    """Text safe inside an XML comment, which sits in the prolog where a DOCTYPE would be legal: no angle brackets, no
+    control characters, no character XML 1.0 does not allow (U+FFFE, U+FFFF, a lone surrogate) and no run of dashes
+    (``--`` ends a comment; so does a dash right before ``-->``)."""
+    text = "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in text)
+    text = xmltext.clean(text)
+    text = text.replace("<", "").replace(">", "")
+    return re.sub(r"-{2,}", "-", text).strip().rstrip("-").strip()
+
+
+def export_xmi(db: Session, project: Project, items: list[Item], marking: Stamp | None = None) -> bytes:
     items = [i for i in items if i.type_key in TYPE_OUT]
     guids = _ea_guids(db, project, items)
     root_guid = "{" + str(uuid.uuid5(NS, f"package:{project.id}")).upper() + "}"
@@ -426,19 +442,21 @@ def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
         by_type.setdefault(it.type_key, []).append(it)
     pkg_of = {t: "{" + str(uuid.uuid5(NS, f"package:{project.id}:{t}")).upper() + "}" for t in by_type}
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
+           *([f"<!-- information classification: {_comment_text(f'{marking.text} [{marking.key}]')} -->"]
+             if marking is not None else []),
            '<xmi:XMI xmi:version="2.1" xmlns:uml="http://schema.omg.org/spec/UML/2.1" '
            'xmlns:xmi="http://schema.omg.org/spec/XMI/2.1">',
            '<xmi:Documentation exporter="Enterprise Architect" exporterVersion="6.5" exporterID="1628"/>',
            '<uml:Model xmi:type="uml:Model" name="EA_Model" visibility="public">',
            f'<packagedElement xmi:type="uml:Package" xmi:id="{_xmi_id(root_guid, "EAPK")}" '
-           f'name={quoteattr(f"Ariadne {project.key}")} visibility="public">']
+           f'name={_attr(f"Ariadne {project.key}")} visibility="public">']
     for t, its in by_type.items():
         label = project.model.item_type(t).label  # type: ignore[union-attr]
         out.append(f'<packagedElement xmi:type="uml:Package" xmi:id="{_xmi_id(pkg_of[t], "EAPK")}" '
-                   f'name={quoteattr(label)} visibility="public">')
+                   f'name={_attr(label)} visibility="public">')
         for it in its:
             out.append(f'<packagedElement xmi:type="uml:{TYPE_OUT[t][1]}" xmi:id="{_xmi_id(guids[it.id])}" '
-                       f'name={quoteattr(it.title)} visibility="public"/>')
+                       f'name={_attr(it.title)} visibility="public"/>')
         out.append("</packagedElement>")
     links = [lk for lk in _links(db, items) if lk.type_key in LINK_OUT]
     item_by_id = {i.id: i for i in items}
@@ -456,11 +474,11 @@ def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
         for it in its:
             xid = _xmi_id(guids[it.id])
             notes = richtext.to_text(it.description or "")
-            out.append(f'<element xmi:idref="{xid}" xmi:type="uml:{ea_type}" name={quoteattr(it.title)} '
+            out.append(f'<element xmi:idref="{xid}" xmi:type="uml:{ea_type}" name={_attr(it.title)} '
                        'scope="public">')
             out.append(f'<model package="{_xmi_id(pkg_of[t], "EAPK")}" tpos="0" ea_eleType="element"/>')
-            out.append(f'<properties documentation={quoteattr(notes)} isSpecification="false" sType="{ea_type}" '
-                       f'nType="0" scope="public" stereotype="{stereo}" alias={quoteattr(it.key)} '
+            out.append(f'<properties documentation={_attr(notes)} isSpecification="false" sType="{ea_type}" '
+                       f'nType="0" scope="public" stereotype="{stereo}" alias={_attr(it.key)} '
                        f'status="{_status(project, it)}"/>')
             out.append(f'<project author="Ariadne" version="{it.version_label}" phase="1.0" created="{now}" '
                        f'modified="{now}" complexity="1" status="{_status(project, it)}"/>')
@@ -473,7 +491,7 @@ def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
                                      ", ".join(map(str, v)) if isinstance(v, list) else str(v))
             for k, v in tags.items():
                 tid = _xmi_id("{" + str(uuid.uuid5(NS, f"tag:{it.id}:{k}")).upper() + "}")
-                out.append(f'<tag xmi:id="{tid}" name={quoteattr(k)} value={quoteattr(v)} modelElement="{xid}"/>')
+                out.append(f'<tag xmi:id="{tid}" name={_attr(k)} value={_attr(v)} modelElement="{xid}"/>')
             out.append("</tags></element>")
     out.append("</elements><connectors>")
     for lk in links:
@@ -481,9 +499,9 @@ def export_xmi(db: Session, project: Project, items: list[Item]) -> bytes:
         src, tgt = (lk.target_id, lk.source_id) if reverse else (lk.source_id, lk.target_id)
         out.append(f'<connector xmi:idref="{_xmi_id(conn_ids[lk.id])}">'
                    f'<source xmi:idref="{_xmi_id(guids[src])}"><model type="{TYPE_OUT[item_by_id[src].type_key][0]}" '
-                   f'name={quoteattr(item_by_id[src].title)}/></source>'
+                   f'name={_attr(item_by_id[src].title)}/></source>'
                    f'<target xmi:idref="{_xmi_id(guids[tgt])}"><model type="{TYPE_OUT[item_by_id[tgt].type_key][0]}" '
-                   f'name={quoteattr(item_by_id[tgt].title)}/></target>'
+                   f'name={_attr(item_by_id[tgt].title)}/></target>'
                    f'<properties ea_type="{ea_type}" stereotype="{stereo}" direction="Source -&gt; Destination"'
                    f'{" subtype=" + chr(34) + "Strong" + chr(34) if ea_type == "Aggregation" else ""}/></connector>')
     out += ["</connectors>", "</xmi:Extension>", "</xmi:XMI>"]

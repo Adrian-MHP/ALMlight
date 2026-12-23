@@ -19,6 +19,7 @@ from almlight.modules.identity.models import User
 from almlight.modules.io import xlsx_safe
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import ensure_editable
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.verification import case_exchange, offline, report_pdf, service
 from almlight.modules.verification.limits import MAX_FILE
@@ -26,11 +27,6 @@ from almlight.modules.verification.limits import MAX_FILE
 router = APIRouter(tags=["verification"])  # the verification router adds the project prefix
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DRY_RUN = "true (default): preview only; false: apply"
-
-
-def _download(content: bytes, filename: str, media_type: str) -> Response:
-    return Response(content, media_type=media_type,
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 def _read_upload(file: UploadFile) -> bytes:
@@ -94,8 +90,9 @@ def export_pdf(project_key: str, run_key: str,
                locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     run = service.require_run(db, project, run_key)
-    content = report_pdf.render_run_report(db, project, run, steps=steps, locale=locale, user=user)
-    return _download(content, f"{run.key}-report.pdf", "application/pdf")
+    content, stamp, count = report_pdf.render_run_report_marked(db, project, run, steps=steps, locale=locale, user=user)
+    return marking.deliver(db, project, user, content, f"{run.key}-report.pdf", "application/pdf",
+                           kind="test-run.pdf", stamp=stamp, count=count)
 
 
 # --- test-case exchange ---------------------------------------------------------------------------------------------
@@ -113,10 +110,13 @@ def export_cases_xlsx(project_key: str, document: str | None = None, keys: list[
                       type: list[str] | None = Query(default=None), q: str | None = None,
                       state: list[str] | None = Query(default=None), ql: str | None = None, cond: str | None = None,
                       include_obsolete: bool = False, user: User = Depends(current_user),
-                      db: Session = Depends(get_db)) -> Response:
+                      db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_xlsx(db, project, items, viewer=user), f"{project.key}-test-cases.xlsx", XLSX)
+    stamp = marking.effective(db, project, ids=[i.id for i in items], locale=locale)
+    return marking.deliver(db, project, user, case_exchange.export_xlsx(db, project, items, viewer=user, marking=stamp),
+                           f"{project.key}-test-cases.xlsx", XLSX, kind="test-cases.xlsx", stamp=stamp,
+                           count=len(items))
 
 
 @router.get("/test-cases/export.csv", summary="Test cases with their steps as CSV (one row per step)")
@@ -124,11 +124,13 @@ def export_cases_csv(project_key: str, document: str | None = None, keys: list[s
                      type: list[str] | None = Query(default=None), q: str | None = None,
                      state: list[str] | None = Query(default=None), ql: str | None = None, cond: str | None = None,
                      include_obsolete: bool = False, user: User = Depends(current_user),
-                     db: Session = Depends(get_db)) -> Response:
+                     db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_csv(db, project, items, viewer=user), f"{project.key}-test-cases.csv",
-                     "text/csv; charset=utf-8")
+    stamp = marking.effective(db, project, ids=[i.id for i in items], locale=locale)
+    return marking.deliver(db, project, user, case_exchange.export_csv(db, project, items, viewer=user),
+                           f"{project.key}-test-cases.csv", "text/csv; charset=utf-8", kind="test-cases.csv",
+                           stamp=stamp, count=len(items))
 
 
 @router.get("/test-cases/export.json", summary="Test cases with their steps as JSON (ariadne-test-cases/1)")
@@ -136,11 +138,14 @@ def export_cases_json(project_key: str, document: str | None = None, keys: list[
                       type: list[str] | None = Query(default=None), q: str | None = None,
                       state: list[str] | None = Query(default=None), ql: str | None = None, cond: str | None = None,
                       include_obsolete: bool = False, user: User = Depends(current_user),
-                      db: Session = Depends(get_db)) -> Response:
+                      db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     items = _cases(db, project, user, document, keys, type, q, state, ql, cond, include_obsolete)
-    return _download(case_exchange.export_json(db, project, items, viewer=user), f"{project.key}-test-cases.json",
-                     "application/json")
+    stamp = marking.effective(db, project, ids=[i.id for i in items], locale=locale)
+    return marking.deliver(db, project, user, case_exchange.export_json(db, project, items, viewer=user,
+                                                                        marking=stamp),
+                           f"{project.key}-test-cases.json", "application/json", kind="test-cases.json", stamp=stamp,
+                           count=len(items))
 
 
 @router.post("/test-cases/import", summary="Import test cases with their steps (dry run by default)")

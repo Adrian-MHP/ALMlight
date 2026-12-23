@@ -121,3 +121,27 @@ export function qs(params: Record<string, string | number | boolean | string[] |
 export function downloadUrl(path: string): string {
   return BASE + path;
 }
+
+/** The file name a download proposes (``Content-Disposition``): the server prefixes a marked file with its level, so the
+ *  name must come from the answer, never be made up by the page. ``filename*`` (RFC 5987, for a non-ASCII name) wins. */
+export function fileNameOf(res: Response, fallback: string): string {
+  const header = res.headers.get("content-disposition") ?? "";
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header)?.[1];
+  if (star) {
+    try { return decodeURIComponent(star.trim()); } catch { /* a malformed escape: take the plain name */ }
+  }
+  // a quoted name is read to its closing quote (it may hold ";"); an unquoted one ends at the next ";"
+  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(header);
+  const name = plain?.[1] !== undefined ? plain[1].replace(/\\(.)/g, "$1") : plain?.[2];
+  return name?.trim() || fallback;
+}
+
+/** POSTs a JSON body and returns the file together with the name the server gave it. A refusal is an ApiError. */
+export async function postForFile(path: string, body: unknown, fallbackName: string): Promise<{ blob: Blob; name: string }> {
+  const res = await fetch(BASE + path, {
+    method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...langHeader() }, body: JSON.stringify(body),
+  });
+  if (!res.ok) await handle(res);            // throws the ApiError
+  return { blob: await res.blob(), name: fileNameOf(res, fallbackName) };
+}

@@ -49,6 +49,7 @@ from almlight.core.richtext import (
     parse_html,
     to_html,
 )
+from almlight.modules.images.service import FORMATS as IMAGE_FORMATS
 from almlight.modules.items import storage
 
 EMU_PER_PX = 9525
@@ -83,7 +84,7 @@ def image_bytes(src: str) -> bytes | None:
 def _image_info(data: bytes) -> tuple[int, int, str]:
     from PIL import Image
 
-    with Image.open(io.BytesIO(data)) as im:
+    with Image.open(io.BytesIO(data), formats=list(IMAGE_FORMATS)) as im:
         return im.size[0], im.size[1], im.format or ""
 
 
@@ -94,7 +95,7 @@ def _office_image(data: bytes) -> bytes:
     w, h, fmt = _image_info(data)
     if fmt.upper() in ("PNG", "JPEG", "GIF"):
         return data
-    with Image.open(io.BytesIO(data)) as im:
+    with Image.open(io.BytesIO(data), formats=list(IMAGE_FORMATS)) as im:
         out = io.BytesIO()
         im.save(out, format="PNG")
         return out.getvalue()

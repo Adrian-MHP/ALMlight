@@ -11,12 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
-from almlight.core.deps import current_user
+from almlight.core.deps import current_user, ui_locale
 from almlight.core.schemas import UserDirectory
 from almlight.modules.diagrams import service, svg
 from almlight.modules.identity.models import User
 from almlight.modules.items.models import Item
 from almlight.modules.items.schemas import items_out
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.projects.models import Project
 
@@ -75,12 +76,17 @@ def listing(project_key: str, user: User = Depends(current_user),
 
 @router.get("/{diagram_key}.svg", summary="The diagram as an image (SVG)")
 def image(project_key: str, diagram_key: str, user: User = Depends(current_user),
-          db: Session = Depends(get_db)) -> Response:
+          db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
+    """The picture is shown inline all the time (no audit entry per view); with a marking it carries a band and the
+    header, like every file that leaves the page."""
     project = get_project(db, project_key, user)
     item = service.get_diagram(db, project, diagram_key)
-    picture = svg.render(_out(db, project, item))
+    view = _out(db, project, item)
+    keys = [n["item"] for n in view["nodes"] if n.get("item")]
+    stamp = marking.effective(db, project, ids=[item.id, *marking.ids_for_keys(db, project, keys)], locale=locale)
+    picture = svg.render(view, marking=stamp)
     return Response(picture, media_type="image/svg+xml",
-                    headers={"Content-Disposition": f'inline; filename="{item.key}.svg"',
+                    headers={**marking.headers(stamp), "Content-Disposition": f'inline; filename="{item.key}.svg"',
                              "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
 

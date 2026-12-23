@@ -23,6 +23,9 @@ class ItemFilter(BaseModel):
     types: list[str] = Field(default_factory=list)
     states: list[str] = Field(default_factory=list)
     q: str | None = None
+    ql: str | None = Field(
+        default=None, max_length=4000,
+        description="Query language, evaluated like the item list's `ql` (conditions on linked items included)")
     fields: dict[str, str] = Field(default_factory=dict)
     owner: uuid.UUID | None = None
     suspect: bool | None = None
@@ -38,7 +41,9 @@ class Widget(BaseModel):
     width: int = Field(default=6, ge=3, le=12)
     filter: ItemFilter = Field(default_factory=ItemFilter)
     # kpi
-    metric: Literal["count", "percent"] = "count"
+    metric: Literal["count", "percent", "sum", "avg"] = "count"
+    value_field: str | None = Field(default=None, max_length=120,
+                                    description="Number or integer field summed or averaged by metric sum | avg")
     percent_of: ItemFilter | None = Field(default=None, description="Numerator filter applied on top of `filter`")
     target: float | None = Field(default=None, description="Goal value (number or percent) for traffic lights")
     # chart

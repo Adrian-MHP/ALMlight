@@ -121,6 +121,7 @@ export function AssistantPanel({ projectKey, opened, onClose }: {
               <IconSparkles size={18} />
               <Text fw={600}>{tx("Assistant")}</Text>
               {info.data?.model && <Badge size="xs" variant="light" style={{ textTransform: "none" }}>{info.data.model}</Badge>}
+              {info.data?.local_only && <Badge size="xs" variant="light" color="teal" style={{ textTransform: "none" }} data-testid="assistant-local-only">{tx("local models only")}</Badge>}
             </Group>
           </Drawer.Title>
           <Drawer.CloseButton />

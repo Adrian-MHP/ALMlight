@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Group, Input, Modal, Select, Stack, Text, TextInput } from "@mantine/core";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
-import { useProjectMutation } from "@/api/hooks";
+import { useItem, useProjectMutation } from "@/api/hooks";
 import type { FieldDef, ItemDetail } from "@/api/types";
 import { FieldsForm } from "@/components/FieldsForm";
 import { ItemPicker } from "@/components/ItemPicker";
 import { HtmlEditor } from "@/components/rich/HtmlEditor";
 import { useProjectCtx } from "./ProjectLayout";
+import { lineLinkType } from "@/lib/structure";
 import { tx } from "@/lib/i18n";
 
 interface Props {
@@ -19,6 +20,8 @@ interface Props {
   types?: string[];
   parent?: string | null;
   position?: number | null;
+  /** With `parent`: the structure view the new line belongs to (the server picks the line's link type from it). */
+  view?: string | null;
   navigateOnCreate?: boolean;
   onSaved?: (item: ItemDetail) => void;
 }
@@ -35,7 +38,7 @@ function defaultValues(defs: FieldDef[] | undefined): Record<string, unknown> {
   return out;
 }
 
-export function ItemFormModal({ opened, onClose, item, defaultType, types, parent: initialParent, position, navigateOnCreate = true, onSaved }: Props) {
+export function ItemFormModal({ opened, onClose, item, defaultType, types, parent: initialParent, position, view, navigateOnCreate = true, onSaved }: Props) {
   const { key, model } = useProjectCtx();
   const navigate = useNavigate();
   const [type, setType] = useState<string | null>(item?.type_key ?? defaultType ?? null);
@@ -45,6 +48,7 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
   const [applicability, setApplicability] = useState(item?.applicability ?? "");
   const [parent, setParent] = useState<string | null>(initialParent ?? null);
   const [note, setNote] = useState("");
+  const [lineAttrs, setLineAttrs] = useState<Record<string, unknown>>({});
   const [exprCheck, setExprCheck] = useState<{ valid: boolean; error: string | null; unknown: string[] } | null>(null);
 
   useEffect(() => {
@@ -56,10 +60,15 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
     setApplicability(item?.applicability ?? "");
     setParent(initialParent ?? null);
     setNote("");
+    setLineAttrs({});
     setExprCheck(null);
   }, [opened, item, defaultType, initialParent]); // eslint-disable-line react-hooks/exhaustive-deps -- a refreshed model must not wipe what is typed
 
   const typeDef = type ? model.type(type) : undefined;
+  // the line the new item becomes below its parent: its link type's attributes (quantity, unit, find number ...)
+  const parentType = useItem(key, parent ?? "", !!parent && !item).data?.type_key;
+  const lineType = !item && parent ? lineLinkType(model, parentType, type, view) : undefined;
+  const lineDefs = lineType?.attributes ?? [];
   const save = useProjectMutation(key, async () => {
     if (item) {
       const changedFields: Record<string, unknown> = {};
@@ -76,6 +85,7 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
     return api.post<ItemDetail>(`/projects/${key}/items`, {
       type, title, description, fields: Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null && v !== "" && v !== undefined)),
       applicability: applicability || null, parent, position,
+      ...(parent ? { view: view || undefined, parent_attributes: Object.fromEntries(Object.entries(lineAttrs).filter(([, v]) => v !== null && v !== "" && v !== undefined)) } : {}),
     });
   }, {
     success: (r) => (item ? tx("Saved {key} ({version})", { key: r.key, version: r.version }) : tx("Created {key}", { key: r.key })),
@@ -124,6 +134,12 @@ export function ItemFormModal({ opened, onClose, item, defaultType, types, paren
         {!item && parentTypes.length > 0 && (
           <ItemPicker label={tx("Place under (optional)")} types={parentTypes} value={parent} onChange={setParent}
             description={tx("Adds the item to a document, structure or feature tree")} />
+        )}
+        {!item && parent && lineDefs.length > 0 && (
+          <Stack gap="xs" data-testid="item-line-attributes">
+            <Text size="sm" fw={600}>{tx("Line in {parent}", { parent })}</Text>
+            <FieldsForm defs={lineDefs} values={lineAttrs} onChange={(k, v) => setLineAttrs((a) => ({ ...a, [k]: v }))} />
+          </Stack>
         )}
         {item && <TextInput label={tx("Change note (optional)")} value={note} onChange={(e) => setNote(e.currentTarget.value)} />}
         <Group justify="flex-end">

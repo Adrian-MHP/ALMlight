@@ -63,6 +63,7 @@ class DocNode:
     reused_in: int = 0
     suspect_links: int = 0
     links: list[tuple[str, str, str]] = field(default_factory=list)  # (label, key, title)
+    foreign_links: list[uuid.UUID] = field(default_factory=list)  # items of other projects the link lines name
     children: list[DocNode] = field(default_factory=list)
 
     @property
@@ -439,6 +440,8 @@ def build_snapshot(
             if other is not None and may_read(db, viewer, other.project_id, project):
                 n.links.append(((i18n.label(project, lt.label, locale) or lt.label) if lt else type_key, other.key,
                                 ov.title if ov else other.title))
+                if other.project_id != project.id:
+                    n.foreign_links.append(other.id)  # its key and title are in the file: its marking counts
         n.links.sort()
         for e in src.children(iid):
             if e.child_id in seen or not applies(e.applicability):

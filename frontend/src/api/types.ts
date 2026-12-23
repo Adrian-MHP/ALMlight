@@ -35,7 +35,16 @@ export interface Project {
   open_role: string | null;
   role: Role | null;
   created_at: string;
+  /** The project's default information classification (a key of `markings`); null = unmarked. A label, no access control. */
+  marking?: string | null;
+  /** The model's marking levels, lowest first. */
+  markings?: MarkingLevel[];
+  /** The item field that carries an item's own marking. */
+  marking_field?: string | null;
 }
+
+/** One level of information classification; `color` is a Mantine colour name, `text` the longer line for banners and headers. */
+export interface MarkingLevel { key: string; label: string; color: string; text?: string | null }
 
 export interface TemplateInfo {
   key: string;
@@ -164,6 +173,10 @@ export interface LinkTypeDef {
 }
 
 export interface Semantics {
+  /** The choice field of the item types whose options are marking levels (docs/04). */
+  marking_field?: string | null;
+  /** A project that sets this uses local language models only (assistant and derivation proposals). */
+  local_models_only?: boolean;
   affects_link: string;
   implements_link: string;
   verifies_link: string;
@@ -198,7 +211,15 @@ export interface Semantics {
   test_run_template_type?: string | null;
   test_run_template_link?: string;
   test_run_parameters_field?: string;
+  /** Item fields shown as columns of the BOM, and the numeric ones summed over the structure. */
+  bom_columns?: string[];
+  bom_rollup_fields?: string[];
+  /** Several structures over the same items (engineering, manufacturing ...); absent = one implicit view. */
+  bom_views?: BomViewDef[];
 }
+
+/** A structure view: the structural link types its lines are made of. The first view is the default. */
+export interface BomViewDef { key: string; label: string; links: string[] }
 
 export interface ProjectConfig {
   key: string;
@@ -213,6 +234,11 @@ export interface ProjectConfig {
   translations?: Record<string, Record<string, string>>;
   /** Project pages left out of the navigation, by path segment (the API stays complete). */
   hidden_pages?: string[];
+  /** Derivation rules of the model (docs/24); the Derive dialog is offered only when there are any. */
+  derivation_rules?: { key: string; label: string; description?: string | null }[];
+  derivation_model?: { label: string; description?: string | null } | null;
+  /** Levels of information classification in ascending order; absent or empty = the model has none. */
+  markings?: MarkingLevel[];
 }
 
 // --- items --------------------------------------------------------------------------------
@@ -794,6 +820,8 @@ export interface ImportResult {
   applied: boolean;
   rows: number;
   summary: Record<string, number>;
+  /** Structure lines the file places (a file with a level column or line.* columns); 0 for a plain item table. */
+  lines?: number;
   results: { row: number; action: string; key?: string; error?: string }[];
   warnings?: string[];
   rows_after_gap_not_read?: GapNote;
@@ -908,6 +936,8 @@ export interface ReportItemFilter {
   types?: string[];
   states?: string[];
   q?: string | null;
+  /** query language of the item list, e.g. `type:part NOT link.verifies.in:{field.method:analysis}` */
+  ql?: string | null;
   fields?: Record<string, string>;
   owner?: string | null;
   suspect?: boolean | null;
@@ -920,7 +950,9 @@ export interface ReportWidget {
   title?: string;
   width?: number;
   filter?: ReportItemFilter;
-  metric?: "count" | "percent";
+  metric?: "count" | "percent" | "sum" | "avg";
+  /** number or integer field summed or averaged by the sum and avg metrics */
+  value_field?: string | null;
   percent_of?: ReportItemFilter | null;
   target?: number | null;
   group_by?: string;
@@ -1164,10 +1196,44 @@ export interface BomRow {
   revision: string; version: string; state: string | null; state_category: string | null; quantity: number | null;
   unit: string | null; find_number: string | null; effective_from: string | null; effective_to: string | null;
   total_quantity: number; link_id: string; part_number: string | null; supplier: string | null; has_children: boolean;
+  link_type?: string; // the structural link type of the line: its `unit` attribute defines the units the line may have
+  fields?: Record<string, unknown>; // the values of the model's BOM columns
+  rollup?: Record<string, BomRollup>; // per summed field
   redacted?: boolean; // an item of a project the user cannot read: only level, project and the link's quantities are set
 }
-export interface Bom { root: { key: string; title: string; version: string }; effective: string | null; rows: BomRow[];
+/** A column of the BOM table: an item field the model shows (`semantics.bom_columns`), `rollup` when it is summed. */
+export interface BomColumn { key: string; label: string; type: string; unit: string | null; rollup: boolean }
+/** Per piece of the line: `own` (the item's value, the measured one on an assembly), `total` (own on a part, the sum of
+ *  the parts on an assembly), `delta` = own - sum; `incomplete` when something below has no value. */
+export interface BomRollup { own: number | null; total: number | null; children_sum: number | null; delta: number | null; incomplete: boolean; hidden_lines: number }
+export interface BomTotal { value: number | null; incomplete_lines: number; hidden_lines: number }
+export interface Bom { root: { key: string; title: string; version: string }; view?: string; views?: BomViewDef[]; effective: string | null; rows: BomRow[];
+  columns?: BomColumn[]; totals?: Record<string, BomTotal>;
   leaf_totals: { key: string; total_quantity: number }[] }
+/** Structure compare / accountability check (docs/12): per matched item the total quantity on each side. */
+export type CompareCategory = "only_left" | "only_right" | "quantity_differs" | "multiple" | "matched";
+export interface CompareEntry { key: string; project: string; title: string; type: string; quantity: number; unit: string | null; lines: number }
+export interface CompareRow {
+  category: CompareCategory; match: string; left: CompareEntry[]; right: CompareEntry[];
+  left_quantity: number | null; right_quantity: number | null; difference: number | null; unit_differs: boolean; note: string | null;
+}
+export interface CompareSide { key: string; title: string; project: string; view: string; view_label: string; items: number; hidden: number }
+export interface StructureCompare {
+  left: CompareSide; right: CompareSide; match: string; scope: string; effective: string | null; partial: boolean;
+  summary: Record<CompareCategory | "hidden" | "excluded", number>; rows: CompareRow[];
+}
+/** The answer of "derive structure": a preview (`dry_run`) or the created structure. */
+export interface DeriveStructureResult {
+  dry_run: boolean; source: string; source_view: string; target_view: string; mode: "copy" | "flat";
+  root: { type: string; title: string; key: string | null };
+  counts: { lines: number; items: number; existing: number; hidden: number; foreign: number };
+  problems: string[]; problem_count: number;
+  /** With `map_through`: what the mapping did (an item whose only target lies in another project is only counted). */
+  mapping?: { link: string; direction: "out" | "in"; mapped: number; unmapped: number; ambiguous: number; redacted: number;
+    same_as_parent: number; merged: number; unmapped_items: string[];
+    ambiguous_items: { item: string; targets: string[]; outside: number }[]; merged_into: { target: string; sources: string[] }[] };
+  preview: { parent: string | null; key: string; title: string; quantity: number | null; unit: string | null; link_type: string | null }[];
+}
 export interface WhereUsed { item: string; used_in: number; direct_parents: string[];
   paths: { key: string; title: string; project: string; version: string; quantity: number | null; find_number: string | null }[][] }
 
@@ -1207,7 +1273,11 @@ export interface Plans {
   estimate_field?: string; hierarchy?: boolean;
 }
 
-export interface Condition { field: string; op: "in" | "contains" | "between" | "exists" | "is"; values: unknown[]; not?: boolean }
+export interface Condition {
+  field: string; op: "in" | "contains" | "between" | "exists" | "is" | "match"; values: unknown[]; not?: boolean;
+  /** op "match" on a link field: conditions the far end of the link has to satisfy (all of them) */
+  match?: QNode[];
+}
 /** Conditions combined with OR or AND (exactly one of the two keys), optionally negated. */
 export interface CondGroup { or?: QNode[]; and?: QNode[]; not?: boolean }
 export type QNode = Condition | CondGroup;
@@ -1256,6 +1326,9 @@ export interface TemplateUpdates {
   link_endpoints: { link: string; sources: string[]; targets: string[] }[];
   workflows: { key: string; label: string }[];
   translations: { locale: string; count: number }[];
+  derivation_rules?: { key: string; label: string }[];
+  derivation_model?: { label: string }[];
+  markings?: { count: number }[];
   skipped: string[];
 }
 
@@ -1346,7 +1419,7 @@ export interface DiagramRelated { key: string; title: string; type_label: string
 export interface AssistantThreadRef { id: string; title: string; updated_at: string; pending: number; model: string | null }
 export interface AssistantModel { id: string; label: string; provider: "azure" | "ollama"; local: boolean; note: string | null }
 export interface AssistantInfo {
-  enabled: boolean; model: string | null; can_change: boolean; models: AssistantModel[];
+  enabled: boolean; model: string | null; can_change: boolean; models: AssistantModel[]; local_only?: boolean;
   tools: { name: string; writes: boolean }[]; threads: AssistantThreadRef[];
 }
 export interface AssistantMessage {
@@ -1520,3 +1593,33 @@ export interface Shelf {
   summary?: { functions: number; features: number; offered: number; available: number; partial: number; missing: number; none: number; variants: number;
     invalid_configurations?: number };
 }
+
+// --- derivation rules (docs/24) -------------------------------------------------------------------------------------
+
+export interface DerivationRuleInfo {
+  key: string; label: string; description: string | null; scope_types: string[]; when: string | null;
+  proposes: { id: string; type: string; title: string }[]; links: { type: string; from: string; to: string }[];
+  state: "valid" | "invalid"; problems: string[];
+}
+export type DeriveAction = "create" | "update" | "unchanged" | "reuse" | "conflict" | "frozen" | "ambiguous" | "skipped";
+export interface DeriveEnd { key: string | null; title: string; proposal: string | null }
+export interface DeriveLink { type: string; type_label: string; from: DeriveEnd; to: DeriveEnd; action: "create" | "exists" | "skipped"; reason: string | null }
+export interface DeriveProposal {
+  id: string; rule: string; rule_label: string; entry: string; source: "rule" | "model"; model: string | null;
+  action: DeriveAction; excluded: boolean; type: string; type_label: string; title: string; description: string | null;
+  identity: string | null; fields: Record<string, unknown>; key: string | null; reason: string | null; digest: string;
+  sources: { key: string; title: string; version: string }[]; links: DeriveLink[];
+}
+export interface DeriveResult {
+  dry_run: boolean; applied: boolean;
+  summary: Record<DeriveAction | "rules" | "sources" | "proposals" | "excluded" | "links_create" | "links_exists" | "links_skipped", number>;
+  proposals: DeriveProposal[]; warnings: string[]; errors: string[];
+  done?: { created: number; updated: number; links: number };
+  model_run?: { id: string; label: string; local: boolean; only_unmatched: boolean; asked: number; answers: Record<string, unknown> };
+}
+export interface DerivationModelInfo {
+  label: string; description: string | null; scope_types: string[]; when: string | null;
+  proposes: { id: string; type: string; slots: string[] }[]; state: "valid" | "invalid"; problems: string[];
+  local_only: boolean; models: AssistantModel[];
+}
+export type DeriveScope = { root: string } | { keys: string[] } | { query: { q?: string; conditions?: QNode[]; types?: string[] } };

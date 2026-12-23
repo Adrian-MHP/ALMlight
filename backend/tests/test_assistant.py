@@ -648,8 +648,8 @@ def test_a_failure_in_the_middle_of_a_stream_is_told_to_the_browser(team, projec
     resp = c.post(f"/projects/{project}/assistant/threads/{tid}/stream", {"text": "Wie viele?"})
     events = [json.loads(line[5:]) for line in resp.text.splitlines() if line.startswith("data:")]
     assert events[-1]["type"] == "error" and "not reachable" in events[-1]["message"]
-    # the question stays in the conversation, so the person sees what they asked
-    assert [m["role"] for m in c.get(f"/projects/{project}/assistant/threads/{tid}")["messages"]] == []
+    # the question stays in the conversation, so the person sees what they asked: it is saved before the model is asked
+    assert [m["role"] for m in c.get(f"/projects/{project}/assistant/threads/{tid}")["messages"]] == ["user"]
 
 
 def test_a_proposal_also_arrives_through_the_stream(team, project, configured, monkeypatch):
@@ -773,3 +773,124 @@ def test_it_reads_a_functional_chain_with_its_steps_and_gaps(admin, make_user, c
 
     fake.replies = [call("functional_chain", {"key": req}, cid="c3"), llm.Reply(content=".")]
     assert "not found" in _answer_of(ask("Is the requirement a chain?"))["error"]  # an item that is not a chain
+
+
+def test_internal_keys_of_the_services_never_reach_the_model(team, project, configured, monkeypatch):
+    """The BOM rows carry ``_own`` for the roll-up; whatever a tool reads from a service, keys with a leading
+    underscore are not part of what the model is told."""
+    c = team["contributor"]
+    assert tools.public({"a": 1, "_own": {"mass": 1}, "rows": [{"_own": 1, "k": {"_x": 2, "y": 3}}]}) == {
+        "a": 1, "rows": [{"k": {"y": 3}}]}
+    from almlight.modules.bom import rollup, router
+
+    product = new_item(c, project, "system_element", "Machine", fields={"level": "product"})["key"]
+    rows = [{"level": 1, "key": product, "title": "Machine", "quantity": 1, "total_quantity": 1, "_own": {"mass_g": 5},
+             "rollup": {"mass_g": {"own": 5, "_own": 5, "total": 5}}}]
+    monkeypatch.setattr(router, "bom_rows", lambda *a, **k: rows)
+    monkeypatch.setattr(rollup, "apply", lambda rows_, names: {})   # even where the roll-up leaves them in the rows
+    model(monkeypatch, call("bom", {"key": product}, cid="b1"), llm.Reply(content="."))
+    tid = thread_of(c, project)
+    out = c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "What is it made of?"})
+    content = [m for m in out["messages"] if m["role"] == "tool"][-1]["content"]
+    assert "_own" not in content and json.loads(content)["rows"][0]["rollup"] == {"mass_g": {"own": 5, "total": 5}}
+
+
+# --- what leaves the installation is audited ----------------------------------------------------------------------
+
+
+def entries(db, action):
+    from almlight.modules.audit.models import AuditEntry
+
+    db.rollback()
+    return list(db.execute(select(AuditEntry).where(AuditEntry.action == action).order_by(AuditEntry.id)).scalars())
+
+
+def test_the_audit_names_the_model_and_the_items_whose_content_was_sent(team, project, configured, monkeypatch, db):
+    c = team["contributor"]
+    keys = [new_item(c, project, "system_requirement", f"Requirement {n}")["key"] for n in range(3)]
+    model(monkeypatch, call("search_items", {"types": ["system_requirement"], "limit": 10}),
+          llm.Reply(content="Three."), llm.Reply(content="Hello."))
+    tid = thread_of(c, project)
+    c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "How many requirements?"})
+    (asked,) = entries(db, "assistant.asked")
+    assert asked.details["model"] == "azure:gpt-test" and asked.details["local"] is False
+    (sent,) = entries(db, "assistant.data_sent")
+    assert sent.details["model"] == "azure:gpt-test" and sent.details["local"] is False
+    assert sent.details["tools"] == ["search_items"] and set(sent.details["keys"]) == set(keys)
+    assert sent.details["keys_total"] == 3 and "gpt-test" in sent.summary and sent.actor_name == "carla"
+    # a question the model answers without a tool sends no item content: no entry
+    c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "Thanks"})
+    assert len(entries(db, "assistant.asked")) == 2 and len(entries(db, "assistant.data_sent")) == 1
+
+
+def test_the_audit_of_what_was_sent_is_bounded_and_marks_a_local_model(team, project, configured, monkeypatch, db):
+    from almlight.modules.assistant import service
+
+    c = team["contributor"]
+    for n in range(4):
+        new_item(c, project, "system_requirement", f"Requirement {n}")
+    monkeypatch.setattr(service, "MAX_AUDIT_KEYS", 2)
+    with_ollama(monkeypatch, configured)
+    llm._OLLAMA_CACHE.update(at=0.0, models=[])
+    model(monkeypatch, call("search_items", {"types": ["system_requirement"]}), llm.Reply(content="Four."))
+    tid = c.post(f"/projects/{project}/assistant/threads", {"model": "ollama:qwen3:8b"}, expect=201)["id"]
+    c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "List them"})
+    (asked,) = entries(db, "assistant.asked")
+    assert asked.details["model"] == "ollama:qwen3:8b" and asked.details["local"] is True
+    (sent,) = entries(db, "assistant.data_sent")
+    assert len(sent.details["keys"]) == 2 and sent.details["keys_total"] == 4 and sent.details["local"] is True
+
+
+def test_what_a_confirmed_change_returns_to_the_model_is_audited_too(team, project, configured, monkeypatch, db):
+    c = team["contributor"]
+    model(monkeypatch, call("create_item", {"type": "system_requirement", "title": "Survive salt spray"}),
+          llm.Reply(content="Proposed."), llm.Reply(content="Created."))
+    tid = thread_of(c, project)
+    c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "Add one"})
+    assert entries(db, "assistant.data_sent") == []  # a proposal is not sent anywhere
+    c.post(f"/projects/{project}/assistant/threads/{tid}/confirm", {"approve": True})
+    (sent,) = entries(db, "assistant.data_sent")
+    assert sent.details["tools"] == ["create_item"] and sent.details["keys"] == ["SYS-1"]
+
+
+def test_two_confirmations_of_one_conversation_apply_the_proposals_once(team, project, configured, monkeypatch, db):
+    import threading
+
+    c = team["contributor"]
+    monkeypatch.setattr(get_settings(), "model_calls_per_user", 0)  # nothing else keeps them apart
+    model(monkeypatch, call("create_item", {"type": "system_requirement", "title": "Applied once"}),
+          llm.Reply(content="Proposed."), llm.Reply(content="Created."), llm.Reply(content="Again?"))
+    tid = thread_of(c, project)
+    out = c.post(f"/projects/{project}/assistant/threads/{tid}/messages", {"text": "Add one"})
+    assert len(out["pending"]) == 1
+    real, inside, leave = tools.run, threading.Event(), threading.Event()
+
+    def slow(ctx, name, args):
+        if name == "create_item":
+            inside.set()
+            leave.wait(20)
+        return real(ctx, name, args)
+
+    monkeypatch.setattr(tools, "run", slow)
+    url = f"/api/v1/projects/{project}/assistant/threads/{tid}/confirm"
+    results = []
+    first = threading.Thread(target=lambda: results.append(c.c.post(url, json={"approve": True})))
+    first.start()
+    assert inside.wait(20)
+    second = threading.Thread(target=lambda: results.append(c.c.post(url, json={"approve": True})))
+    second.start()
+    second.join(10)  # the second one is refused at once: it does not wait for the first one's model call
+    assert not second.is_alive() and [r.status_code for r in results] == [409], [r.text for r in results]
+    assert "already being confirmed" in results[0].json()["error"]["message"]
+    german = c.c.post(url, json={"approve": True}, headers={"Accept-Language": "de"})
+    assert german.status_code == 409 and "bereits bestätigt" in german.json()["error"]["message"]
+    leave.set()
+    first.join(30)
+    assert sorted(r.status_code for r in results) == [200, 409], [r.text for r in results]
+    after = c.c.post(url, json={"approve": True})  # one that comes after the first has finished finds nothing waiting
+    assert after.status_code == 422 and "nothing waiting" in after.json()["error"]["message"]
+    assert c.get(f"/projects/{project}/items?q=Applied")["total"] == 1  # one item, not two
+    from almlight.modules.audit.models import AuditEntry
+
+    db.rollback()
+    assert len(db.execute(select(AuditEntry).where(AuditEntry.action == "assistant.applied")).scalars().all()) == 1

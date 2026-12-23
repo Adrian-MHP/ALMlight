@@ -73,6 +73,10 @@ CATALOGUE: list[dict[str, Any]] = [
      "directions": ["import"], "formats": ["SysML v2 REST API"],
      "description": "Requirement, part, action, interface and verification definitions and usages with satisfy "
                     "relations from a SysML v2 server."},
+    {"key": "erp", "name": "ERP handover", "vendor": "any ERP (files)", "kind": "file",
+     "directions": ["export", "import"], "formats": [".csv", ".xlsx", ".zip"],
+     "description": "Released part masters, BOM and routing as files with a column mapping; the ERP's material "
+                    "numbers come back as external references."},
     {"key": "reqif", "name": "ReqIF (DOORS, Polarion, codebeamer, …)", "vendor": "OMG standard", "kind": "file",
      "directions": ["import", "export"], "formats": [".reqif", ".reqifz"], "page": "settings",
      "description": "Requirements interchange with mapping wizard (Settings → Import / Export)."},

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import re
 import uuid
@@ -141,12 +142,22 @@ def create_item(
     applicability: str | None = None,
     parent: Item | None = None,
     parent_link_type: str | None = None,
+    parent_attributes: dict[str, Any] | None = None,
     position: float | None = None,
     kind: str = "create",
     change_note: str | None = None,
 ) -> Item:
     t = item_type(project, type_key)
     wf = project.model.workflow(t.workflow)
+    link_type = None
+    if parent is not None:
+        link_type = parent_link_type or _structural_type_for(project, parent.type_key, type_key)
+        # the line's attributes are checked before anything is created: an invalid one leaves no item behind
+        lt = links.link_type_of(project, link_type)
+        normalize_fields(db, lt.attributes, parent_attributes or {}, apply_defaults=True, what="link attribute")
+    elif parent_attributes:
+        raise ValidationFailed("Attributes of a line need a parent to place the item under",
+                               {"fields": {"parent_attributes": "needs a parent"}})
     key, seq = _next_key(db, project, t.prefix)
     now = utcnow()
     item = Item(
@@ -188,16 +199,25 @@ def create_item(
         related_ids=[item.id],
     )
     emit(db, "item.created", project.id, _payload(project, item))
-    if parent is not None:
-        link_type = parent_link_type or _structural_type_for(project, parent.type_key, type_key)
-        links.create_link(db, project, actor, type_key=link_type, source=parent, target=item, position=position)
+    if parent is not None and link_type is not None:
+        links.create_link(db, project, actor, type_key=link_type, source=parent, target=item, position=position,
+                          attributes=parent_attributes)
     return item
 
 
-def _structural_type_for(project: Project, parent_type: str, child_type: str) -> str:
-    for lt in project.model.link_types:
-        if lt.structural and lt.allows(parent_type, child_type):
-            return lt.key
+def _structural_type_for(project: Project, parent_type: str, child_type: str,
+                         within: list[str] | None = None) -> str:
+    """The structural link type for a child below a parent: of ``within`` (the link types of a structure view) when
+    given, else the default scope first (the default view's link types and those no view claims), then any other.
+    Without ``bom_views`` that is the first structural type that allows it, as it always was."""
+    structural = [lt for lt in project.model.link_types if lt.structural and lt.allows(parent_type, child_type)]
+    if within is not None:
+        structural = [lt for lt in structural if lt.key in within]
+    else:
+        preferred = project.model.default_scope_links()
+        structural.sort(key=lambda lt: lt.key not in preferred)  # stable: the model's order inside each group
+    if structural:
+        return structural[0].key
     raise ValidationFailed(f"No structural link type allows {parent_type} to contain {child_type}")
 
 
@@ -446,6 +466,7 @@ def add_attachment(
     lock_item(db, item)
     ensure_editable(project, item)
     filename = (filename or "file").replace("/", "_").replace("\\", "_")[:255]
+    _check_declared_image(stream, filename, content_type or "")  # before anything is stored
     sha, size = storage.store(stream)
     db.execute(
         pg_insert(Blob)
@@ -469,6 +490,128 @@ def add_attachment(
                  details={"attachment": meta, "suspect_links": suspects}, related_ids=[item.id])
     emit(db, "item.updated", project.id, {**_payload(project, item), "changed": ["attachments"]})
     return meta
+
+
+MAX_FILES_PER_UPLOAD = 20
+
+
+@dataclass
+class IncomingFile:
+    filename: str
+    content_type: str
+    stream: BinaryIO
+
+
+def _clean_filename(name: str | None) -> str:
+    return (name or "file").replace("/", "_").replace("\\", "_")[:255] or "file"
+
+
+def _stream_size(stream: BinaryIO) -> int | None:
+    """The length of an uploaded stream without reading it (the stream is left at its start); None when the stream
+    cannot seek."""
+    try:
+        stream.seek(0, 2)
+        size = stream.tell()
+        stream.seek(0)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return size
+
+
+def _check_declared_image(stream: BinaryIO, name: str, content_type: str) -> None:
+    """A file that says it is a PNG, JPEG, GIF or WebP must be one: the gallery and the thumbnails rely on it.
+    Only the header is read (and only by the four readers that are accepted), so a huge image costs nothing here, and
+    nothing is stored yet. Other types are not looked at. The stream is left at its start."""
+    import warnings
+
+    from PIL import Image, UnidentifiedImageError
+
+    from almlight.modules.images.service import FORMATS
+
+    declared = content_type.split(";")[0].strip().lower()
+    if declared not in FORMATS.values() or _stream_size(stream) is None:
+        return  # not an image type, or a stream that cannot be rewound (uploads are always seekable)
+    fmt = None
+    try:
+        stream.seek(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with Image.open(stream, formats=list(FORMATS)) as im:
+                fmt = im.format
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        fmt = None
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            stream.seek(0)
+    if FORMATS.get(fmt or "") != declared:
+        raise ValidationFailed(f"{name} says it is an image ({declared}) but is not a readable one", {"file": name})
+
+
+def add_attachments(db: Session, project: Project, actor: User | None, item: Item, files: list[IncomingFile]
+                    ) -> list[dict[str, Any]]:
+    """Attach several files in one step: one new item iteration, one suspect pass, one audit entry that names every
+    file. All or nothing - the first file that is refused (too large, empty, an image that is none) refuses the whole
+    upload, and the caller's transaction is not committed. A check-out of another user on an existing file does not
+    matter: new files never touch it (replacing or removing that file stays blocked)."""
+    if not files:
+        raise ValidationFailed("No file was sent")
+    if len(files) > MAX_FILES_PER_UPLOAD:
+        raise ValidationFailed(f"At most {MAX_FILES_PER_UPLOAD} files per upload", {"max_files": MAX_FILES_PER_UPLOAD})
+    from almlight.core.config import get_settings
+
+    lock_item(db, item)
+    ensure_editable(project, item)
+    batch_limit = get_settings().max_batch_upload_mb * 1024 * 1024
+    per_file = get_settings().max_upload_mb * 1024 * 1024
+    names_of = [_clean_filename(f.filename) for f in files]
+    types_of = [f.content_type or "application/octet-stream" for f in files]
+    # the cheap checks run on every file before the first one is stored: a refused batch leaves nothing behind
+    total = 0
+    for f, name, ctype in zip(files, names_of, types_of, strict=True):
+        size = _stream_size(f.stream)
+        if size is None:
+            continue  # cannot be measured without reading it: the checks after storing still apply
+        if size > per_file:
+            raise ValidationFailed(f"File exceeds the upload limit of {get_settings().max_upload_mb} MB",
+                                   {"file": name})
+        total += size
+        if total > batch_limit:
+            raise ValidationFailed(f"The files together exceed the limit of {get_settings().max_batch_upload_mb} MB "
+                                   "per upload", {"file": name})
+        if size == 0:
+            raise ValidationFailed(f"{name} is empty", {"file": name})
+        _check_declared_image(f.stream, name, ctype)
+    metas: list[dict[str, Any]] = []
+    total = 0
+    uploaded_at = utcnow().isoformat()
+    for f, name, ctype in zip(files, names_of, types_of, strict=True):
+        try:
+            sha, size = storage.store(f.stream)
+        except ValidationFailed as exc:
+            raise ValidationFailed(exc.message, {**exc.details, "file": name}) from None
+        total += size
+        if total > batch_limit:
+            raise ValidationFailed(f"The files together exceed the limit of {get_settings().max_batch_upload_mb} MB "
+                                   "per upload", {"file": name})
+        if size == 0:
+            raise ValidationFailed(f"{name} is empty", {"file": name})
+        db.execute(pg_insert(Blob).values(sha256=sha, size=size, content_type=ctype)
+                   .on_conflict_do_nothing(index_elements=["sha256"]))
+        metas.append({"id": str(uuid.uuid4()), "filename": name, "content_type": ctype, "size": size, "sha256": sha,
+                      "uploaded_by": str(actor.id) if actor else None, "uploaded_at": uploaded_at})
+    names = [m["filename"] for m in metas]
+    item.attachments = [*item.attachments, *metas]
+    note = f"Attached {names[0]}" if len(names) == 1 else f"Attached {len(names)} files"
+    _new_iteration(db, project, actor, item, kind="edit", change_note=note)
+    suspects = links.mark_suspects(db, project, item, f"{item.key} changed to {item.version_label}")
+    summary = (f"Attached {names[0]} to {item.key} ({item.version_label})" if len(names) == 1 else
+               f"Attached {len(names)} files to {item.key} ({item.version_label}): {', '.join(names)}")
+    audit.record(db, actor=actor, action="item.attachment_added", entity_type="item", entity_id=item.id,
+                 project_id=project.id, summary=summary,
+                 details={"attachments": metas, "count": len(metas), "suspect_links": suspects,
+                          **({"attachment": metas[0]} if len(metas) == 1 else {})}, related_ids=[item.id])
+    emit(db, "item.updated", project.id, {**_payload(project, item), "changed": ["attachments"]})
+    return metas
 
 
 def revise_attachment(

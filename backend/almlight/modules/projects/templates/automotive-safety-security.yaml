@@ -34,6 +34,8 @@ revision_scheme: letters
 hidden_pages: [variants]
 
 semantics:
+  bom_columns: [part_number, supplier, mass_g, unit_cost]
+  bom_rollup_fields: [mass_g, unit_cost]
   stakeholder_types: [safety_goal, cybersecurity_goal]
   element_types: [system_element]
   test_case_types: [test_case]
@@ -577,6 +579,9 @@ item_types:
         help: Decision per element — develop new, modify, reuse unchanged, standard part or buy.
       - {key: part_number, label: Part number, type: string}
       - {key: supplier, label: Supplier, type: string}
+      - {key: mass_g, label: "Mass [g]", type: number, min: 0,
+         help: "Mass of one piece. Summed over the structure in the BOM; on an assembly it is the measured mass, compared with the sum of its parts."}
+      - {key: unit_cost, label: "Unit cost [€]", type: number, min: 0, help: "Cost of one piece, summed over the structure in the BOM"}
       - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
       - {key: asil, label: ASIL allocated, type: enum, options: *asil_opts}
       - {key: safety_related, label: Safety related, type: boolean, default: false}
@@ -1835,6 +1840,10 @@ translations:
     "Purchased": "Zukauf"
     "Decision per element — develop new, modify, reuse unchanged, standard part or buy.": "Entscheidung je Element — neu entwickeln, ändern, unverändert wiederverwenden, Normteil oder Zukauf."
     "Part number": "Teilenummer"
+    "Mass [g]": "Masse [g]"
+    "Unit cost [€]": "Stückkosten [€]"
+    "Mass of one piece. Summed over the structure in the BOM; on an assembly it is the measured mass, compared with the sum of its parts.": "Masse eines Stücks. Wird in der Stückliste über die Struktur summiert; bei einer Baugruppe ist es die gemessene Masse, die mit der Summe ihrer Teile verglichen wird."
+    "Cost of one piece, summed over the structure in the BOM": "Kosten eines Stücks, in der Stückliste über die Struktur summiert"
     "Supplier": "Lieferant"
     "Test Case": "Testfall"
     "How a requirement or element is verified or validated.": "Wie eine Anforderung oder ein Element verifiziert oder validiert wird."

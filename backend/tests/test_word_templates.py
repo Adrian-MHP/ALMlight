@@ -131,3 +131,26 @@ def test_templates_stay_in_their_project(team, project, admin):
     admin.post("/projects", {"key": "OTHER", "name": "Other", "template": "systems_engineering"})
     other = new_item(admin, "OTHER", "specification", "Other spec")
     admin.get(f"/projects/OTHER/items/{other['key']}/export.docx?template={t['id']}", expect=404)
+
+
+def test_the_download_header_of_a_template_never_breaks_on_the_uploaded_file_name(team, project):
+    """The name comes from the upload: text outside ASCII must not make the response unsendable (the real name travels
+    as RFC 5987 ``filename*``), and a plain name stays exactly as it was."""
+    c, m = team["contributor"], team["manager"]
+    p = f"/projects/{project}"
+    sample = c.get(f"{p}/doc-templates/sample.docx").content
+
+    def header(filename):
+        t = _upload(m, project, filename[:20], sample, filename=filename)
+        r = c.c.get(f"/api/v1{p}/doc-templates/{t['id']}/download")
+        assert r.status_code == 200, filename
+        return r.headers["content-disposition"]
+
+    assert header("corporate.docx") == 'attachment; filename="corporate.docx"'
+    assert header("100%.docx") == 'attachment; filename="100%.docx"'
+    assert header("a;b.docx") == 'attachment; filename="a;b.docx"'
+    odd = header("Vorlage \u00c4\u00f6\u00fc \u03a9.docx")
+    assert odd.isascii() and odd.startswith('attachment; filename="Vorlage ')
+    assert odd.endswith("filename*=UTF-8''Vorlage%20%C3%84%C3%B6%C3%BC%20%CE%A9.docx")
+    assert c.c.get(f"/api/v1{p}/doc-templates/sample.docx").headers["content-disposition"].startswith(
+        'attachment; filename="')

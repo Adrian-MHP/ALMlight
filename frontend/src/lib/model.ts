@@ -34,6 +34,7 @@ function localized(config: ProjectConfig): ProjectConfig {
   const l = (s: string | null | undefined) => (s ? tm(s) : s);
   return {
     ...config,
+    markings: config.markings?.map((m) => ({ ...m, label: tm(m.label), text: l(m.text) })),
     item_types: config.item_types.map((t) => ({
       ...t, label: tm(t.label), description: l(t.description),
       fields: t.fields.map((f) => ({ ...f, label: tm(f.label), help: l(f.help), options: f.options?.map((o) => ({ ...o, label: tm(o.label) })) })),

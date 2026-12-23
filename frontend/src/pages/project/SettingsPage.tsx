@@ -33,7 +33,7 @@ export function SettingsPage() {
           {can("manager") && <Tabs.Tab value="recycle" data-testid="tab-recycle">{tx("Recycle bin")}</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="members"><Members /></Tabs.Panel>
-        <Tabs.Panel value="model"><TemplateUpdatesBanner /><InformationModel /></Tabs.Panel>
+        <Tabs.Panel value="model"><TemplateUpdatesBanner /><MarkingCard /><InformationModel /></Tabs.Panel>
         {can("manager") && <Tabs.Panel value="integrations"><IntegrationsView /></Tabs.Panel>}
         <Tabs.Panel value="io"><ImportExport /></Tabs.Panel>
         {can("manager") && <Tabs.Panel value="recycle"><RecycleBin /></Tabs.Panel>}
@@ -310,12 +310,14 @@ function ImportExport() {
   const { key, model, can } = useProjectCtx();
   const [file, setFile] = useState<File | null>(null);
   const [defaultType, setDefaultType] = useState<string | null>(null);
+  const [structureParent, setStructureParent] = useState("");
   const [preview, setPreview] = useState<ImportResult | null>(null);
   const run = useProjectMutation(key, (dryRun: boolean) => {
     const form = new FormData();
     form.append("file", file!);
     form.append("dry_run", String(dryRun));
     if (defaultType) form.append("default_type", defaultType);
+    if (structureParent.trim()) form.append("parent", structureParent.trim());
     return api.upload<ImportResult>(`/projects/${key}/import`, form);
   }, {
     success: (r) => (r.applied ? tx("Import applied") : r.dry_run ? tx("Dry run complete") : tx("Import rejected — fix the errors")),
@@ -343,6 +345,11 @@ function ImportExport() {
           <Stack>
             <FileInput label={tx("File")} accept=".csv,.xlsx" value={file} onChange={(f) => { setFile(f); setPreview(null); }} leftSection={<IconUpload size={16} />} data-testid="import-file" />
             <Select label={tx("Default type (rows without a type column)")} clearable value={defaultType} onChange={setDefaultType} data={model.typeOptions()} />
+            <Text size="xs" c="dimmed">
+              {tx("A structure (parts list): a level column or a parent column, and line.quantity, line.unit, line.find_number, line.effective_from … columns for the lines. A key #name is a new item of the file, PROJECT:KEY refers to an item of another project. The BOM view has its own import.")}
+            </Text>
+            <TextInput label={tx("Parent of the first level (structure files)")} value={structureParent} onChange={(e) => { setStructureParent(e.currentTarget.value); setPreview(null); }}
+              placeholder="SE-1" data-testid="import-parent" />
             <Group>
               <Button variant="light" disabled={!file} onClick={() => run.mutate(true)} loading={run.isPending && run.variables === true} data-testid="import-dry">{tx("Dry run")}</Button>
               <Button disabled={!file || !preview || !preview.dry_run || !!preview.summary.error} onClick={() => run.mutate(false)}
@@ -350,7 +357,10 @@ function ImportExport() {
             </Group>
             {preview && (
               <Alert color={preview.summary.error ? "red" : preview.applied ? "green" : "blue"} title={preview.applied ? tx("Applied") : preview.dry_run ? tx("Dry run") : tx("Not applied")}>
-                <Group gap={4} mb={4}>{Object.entries(preview.summary).map(([k, v]) => <Badge key={k} size="sm">{k}: {v}</Badge>)}</Group>
+                <Group gap={4} mb={4}>
+                  {Object.entries(preview.summary).map(([k, v]) => <Badge key={k} size="sm">{k}: {v}</Badge>)}
+                  {!!preview.lines && <Badge size="sm" variant="outline" data-testid="import-lines">{tx("lines: {n}", { n: preview.lines })}</Badge>}
+                </Group>
                 {(preview.warnings ?? []).map((w) => <Text key={w} size="xs" data-testid={`import-warning-${w}`}>{w === "steps_ignored"
                   ? tx("The steps column was ignored: test steps are exchanged under Verification, tab Test cases.")
                   : warningText(w, preview.rows_after_gap_not_read)}</Text>)}
@@ -394,6 +404,32 @@ function RecycleBin() {
 
 
 /** Additions in the shipped template (new item types, fields, links, workflows) that this project can take over. */
+/** The project's default information classification: a level of the model, stamped on every export. A label only. */
+function MarkingCard() {
+  const { key, can, project, model } = useProjectCtx();
+  const levels = model.config.markings ?? [];
+  const set = useProjectMutation(key, (marking: string | null) => api.put(`/projects/${key}/marking`, { marking }),
+    { success: tx("Marking updated") });
+  if (!levels.length) return null;
+  const current = levels.find((m) => m.key === project.marking);
+  return (
+    <Card withBorder padding="sm" mb="md" data-testid="marking-card">
+      <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+        <div style={{ maxWidth: 620 }}>
+          <Text size="sm" fw={600}>{tx("Information classification")}</Text>
+          <Text size="xs" c="dimmed">{tx("The project's marking is shown on every page and stamped on every export (file name, page header and footer, response header); an item marked higher raises the marking of an export that contains it. Giving out marked content is audited.")}</Text>
+          <Text size="xs" fw={600} mt={4} data-testid="marking-note">{tx("Labelling, not access control")}</Text>
+        </div>
+        {can("manager") ? (
+          <Select w={300} value={project.marking ?? "none"} allowDeselect={false} data-testid="marking-select" aria-label={tx("Information classification")}
+            data={[{ value: "none", label: tx("Not marked") }, ...levels.map((m) => ({ value: m.key, label: m.label }))]}
+            onChange={(v) => v && set.mutate(v === "none" ? null : v)} />
+        ) : <Badge variant="filled" color={current?.color ?? "gray"} data-testid="marking-value">{current?.label ?? tx("Not marked")}</Badge>}
+      </Group>
+    </Card>
+  );
+}
+
 function TemplateUpdatesBanner() {
   const { key, can } = useProjectCtx();
   const { data } = useTemplateUpdates(key);
@@ -406,6 +442,9 @@ function TemplateUpdatesBanner() {
     data.link_types.length && tx("{length} link type(s): {link_types}", { length: data.link_types.length, link_types: data.link_types.map((l) => l.label).join(", ") }),
     data.link_attributes.length && tx("{length} link attribute(s)", { length: data.link_attributes.length }),
     data.workflows.length && tx("{length} workflow(s): {workflows}", { length: data.workflows.length, workflows: data.workflows.map((w) => w.label).join(", ") }),
+    data.derivation_model?.length && tx("Language-model proposals: {label}", { label: data.derivation_model[0].label }),
+    data.markings?.length && tx("{count} marking level(s) for information classification", { count: data.markings[0].count }),
+    data.derivation_rules?.length && tx("{length} derivation rule(s): {rules}", { length: data.derivation_rules.length, rules: data.derivation_rules.map((r) => r.label).join(", ") }),
     ...(data.translations ?? []).map((t) => tx("{count} label translation(s) ({locale})", { count: t.count, locale: t.locale })),
   ].filter(Boolean) as string[];
   return (

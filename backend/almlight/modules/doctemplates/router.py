@@ -24,6 +24,7 @@ from almlight.modules.io import word_template
 from almlight.modules.items import storage
 from almlight.modules.items.models import Blob
 from almlight.modules.projects.access import get_project
+from almlight.modules.projects.marking import disposition
 
 router = APIRouter(prefix="/projects/{project_key}/doc-templates", tags=["import-export"])
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -58,7 +59,7 @@ def list_templates(project_key: str, user: User = Depends(current_user),
 def sample(project_key: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
     get_project(db, project_key, user)
     return Response(word_template.sample_template(PRODUCT), media_type=DOCX,
-                    headers={"Content-Disposition": f'attachment; filename="{PRODUCT}-template.docx"'})
+                    headers={"Content-Disposition": disposition(f"{PRODUCT}-template.docx")})
 
 
 @router.post("", status_code=201, summary="Upload a Word template (.docx/.dotx; manager)")
@@ -94,7 +95,7 @@ def download(project_key: str, template_id: uuid.UUID, user: User = Depends(curr
     project = get_project(db, project_key, user)
     t = db.get(DocTemplate, template_id)
     content = template_bytes(db, project.id, template_id)
-    return Response(content, media_type=DOCX, headers={"Content-Disposition": f'attachment; filename="{t.filename}"'})
+    return Response(content, media_type=DOCX, headers={"Content-Disposition": disposition(t.filename)})
 
 
 @router.delete("/{template_id}", response_model=Ok, summary="Delete a template (manager)")

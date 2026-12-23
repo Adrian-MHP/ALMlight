@@ -22,8 +22,9 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import ColumnElement, Numeric, String, and_, case, cast, false, func, not_, or_, select, true
+from sqlalchemy import ColumnElement, Numeric, String, and_, case, cast, exists, false, func, not_, or_, select, true
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import aliased
 
 from almlight.core.errors import ValidationFailed
 from almlight.modules.items.models import Item
@@ -31,9 +32,13 @@ from almlight.modules.links.models import Link
 from almlight.modules.projects.metamodel import FieldDef
 from almlight.modules.projects.models import Project
 
-OPS = ("in", "contains", "between", "exists", "is")
+OPS = ("in", "contains", "between", "exists", "is", "match")
 MAX_CONDITIONS = 40
 MAX_VALUES = 500
+MAX_LINK_DEPTH = 2  # how deep a link condition may contain further link conditions on the far end
+MAX_NESTING = 8  # groups inside groups; in the query language also parentheses, NOT chains and braces in total
+MAX_QUERY_LENGTH = 4000  # characters of a query in the query language
+MAX_COND_LENGTH = 200_000  # characters of a JSON condition list
 
 
 class Condition(BaseModel):
@@ -43,9 +48,26 @@ class Condition(BaseModel):
     op: str = "in"
     values: list[Any] = Field(default_factory=list, max_length=MAX_VALUES)
     negate: bool = Field(default=False, alias="not")
+    # op "match" on a link field: conditions the far end of the link has to satisfy (AND-combined)
+    match: list[Node] | None = Field(default=None, max_length=MAX_CONDITIONS)
+
+    @model_validator(mode="after")
+    def _match_rules(self) -> Condition:
+        if self.op == "match":
+            if not self.field.startswith("link."):
+                raise ValueError("'match' needs a link field (link.<type>.out or link.<type>.in)")
+            if not self.match:
+                raise ValueError("'match' needs conditions on the far end of the link")
+        elif self.match is not None:
+            raise ValueError("'match' conditions belong to op 'match'")
+        if link_depth([self]) > MAX_LINK_DEPTH:
+            raise ValueError(f"link conditions can be nested at most {MAX_LINK_DEPTH} levels deep")
+        return self
 
     def dump(self) -> dict[str, Any]:
         out: dict[str, Any] = {"field": self.field, "op": self.op, "values": self.values}
+        if self.match is not None:
+            out["match"] = [n.dump() for n in self.match]
         if self.negate:
             out["not"] = True
         return out
@@ -171,6 +193,8 @@ class Context:
     project: Project
     user_id: uuid.UUID | None
     db: Any
+    # the item entity conditions apply to: Item, or an alias of it for the far end of a link condition
+    ent: Any = Item
 
 
 def _user_ids(ctx: Context, values: list[Any]) -> tuple[list[uuid.UUID], bool]:
@@ -216,7 +240,7 @@ def _date_range(col: Any, values: list[Any]) -> ColumnElement[bool]:
     return and_(*parts) if parts else true()
 
 
-def _state_pairs(project: Project, pred) -> ColumnElement[bool]:
+def _state_pairs(project: Project, pred, E: Any = Item) -> ColumnElement[bool]:
     """Items whose (type, state) satisfies ``pred(state_def)``."""
     clauses = []
     for t in project.model.item_types:
@@ -225,16 +249,17 @@ def _state_pairs(project: Project, pred) -> ColumnElement[bool]:
             continue
         states = [s.key for s in wf.states if pred(s)]
         if states:
-            clauses.append(and_(Item.type_key == t.key, Item.state.in_(states)))
+            clauses.append(and_(E.type_key == t.key, E.state.in_(states)))
     return or_(*clauses) if clauses else false()
 
 
 def _custom(ctx: Context, info: FieldInfo, c: Condition) -> ColumnElement[bool]:
+    E = ctx.ent
     key = info.custom.key  # type: ignore[union-attr]
-    el = Item.fields[key]
+    el = E.fields[key]
     txt = el.astext
     if c.op == "exists":
-        has = and_(Item.fields.has_key(key), func.jsonb_typeof(el) != "null")
+        has = and_(E.fields.has_key(key), func.jsonb_typeof(el) != "null")
         return has if _bool(c.values or [True]) else not_(has)
     kind = info.kind
     if kind == "number":
@@ -262,7 +287,7 @@ def _custom(ctx: Context, info: FieldInfo, c: Condition) -> ColumnElement[bool]:
             return and_(*parts)
         return func.substr(txt, 1, 10).in_([resolve_date(v).isoformat() for v in c.values if resolve_date(v)])
     if kind == "bool":
-        return Item.fields.contains({key: _bool(c.values)})
+        return E.fields.contains({key: _bool(c.values)})
     if kind == "multi":
         vals = [str(v) for v in c.values]
         return el.op("?|")(cast(vals, ARRAY(String)))
@@ -270,20 +295,20 @@ def _custom(ctx: Context, info: FieldInfo, c: Condition) -> ColumnElement[bool]:
         ids, none = _user_ids(ctx, c.values)
         parts = [txt.in_([str(i) for i in ids])] if ids else []
         if none:
-            parts.append(not_(Item.fields.has_key(key)))
+            parts.append(not_(E.fields.has_key(key)))
         return or_(*parts) if parts else false()
     if c.op == "contains" or kind == "text":
         return _contains(txt, c.values)
     return txt.in_([str(v) for v in c.values])
 
 
-def _contained_in(project: Project, c: Condition) -> ColumnElement[bool]:
+def _contained_in(project: Project, c: Condition, E: Any = Item) -> ColumnElement[bool]:
     """Items below a document or section (any depth, along the structural links), or below any parent (``*``)."""
     structural = project.model.structural_link_types()
     if not structural:
         return false()
     if c.op == "exists":
-        parented = Item.id.in_(select(Link.target_id).where(Link.type_key.in_(structural), Link.deleted_at.is_(None)))
+        parented = E.id.in_(select(Link.target_id).where(Link.type_key.in_(structural), Link.deleted_at.is_(None)))
         return parented if _bool(c.values or [True]) else not_(parented)
     keys = [str(v).upper() for v in c.values if str(v).strip()]
     if not keys:
@@ -294,17 +319,35 @@ def _contained_in(project: Project, c: Condition) -> ColumnElement[bool]:
     ).cte(f"doc_tree_{uuid.uuid4().hex[:8]}", recursive=True)
     tree = tree.union(select(Link.target_id).join(tree, Link.source_id == tree.c.id).where(
         Link.type_key.in_(structural), Link.deleted_at.is_(None)))
-    return Item.id.in_(select(tree.c.id))
+    return E.id.in_(select(tree.c.id))
+
+
+def _far_end(ctx: Context, name: str, c: Condition) -> ColumnElement[bool]:
+    """``link.<type>.<dir>:{…}``: the item has a live link of that type whose far end — an item of **this project**,
+    not deleted — satisfies every nested condition. A far end in another project never matches, so nothing about
+    it can be learned from the result. ``NOT`` of it also holds for items without any such link."""
+    _, lt, direction = name.split(".")
+    own, other = (Link.source_id, Link.target_id) if direction == "out" else (Link.target_id, Link.source_id)
+    far = aliased(Item)
+    sub = Context(ctx.project, ctx.user_id, ctx.db, far)
+    nested = [node_sql(sub, n) for n in (c.match or [])]
+    return exists(
+        select(Link.id).select_from(Link).join(far, far.id == other).where(
+            own == ctx.ent.id, Link.type_key == lt, Link.deleted_at.is_(None),
+            far.project_id == ctx.project.id, far.deleted_at.is_(None), *nested)
+    ).correlate(ctx.ent)
 
 
 def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
     if c.op not in OPS:
         raise ValidationFailed(f"Unknown operator '{c.op}' (one of {', '.join(OPS)})")
-    project = ctx.project
+    project, E = ctx.project, ctx.ent
     info = field_info(project, c.field)
     name, vals = info.name, c.values
     if info.custom is not None:
         expr = _custom(ctx, info, c)
+    elif info.kind == "link" and c.op == "match":
+        expr = _far_end(ctx, name, c)
     elif info.kind == "link":
         _, lt, direction = name.split(".")
         own, other = (Link.source_id, Link.target_id) if direction == "out" else (Link.target_id, Link.source_id)
@@ -313,34 +356,34 @@ def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
             others = select(Item.id).where(Item.project_id == project.id,
                                            Item.key.in_([str(v).upper() for v in vals]))
             linked = linked.where(other.in_(others))
-            expr = Item.id.in_(linked)
+            expr = E.id.in_(linked)
         else:
-            expr = Item.id.in_(linked) if _bool(vals or [True]) else Item.id.not_in(linked)
+            expr = E.id.in_(linked) if _bool(vals or [True]) else E.id.not_in(linked)
     elif name == "document":
-        expr = _contained_in(project, c)
+        expr = _contained_in(project, c, E)
     elif name == "release":
         planned = select(Link.source_id).where(Link.type_key == project.model.semantics.planned_link,
                                                Link.deleted_at.is_(None))
         keys = [str(v).upper() for v in vals if str(v).lower() != "none"]
         if c.op == "exists":
-            expr = Item.id.in_(planned) if _bool(vals or [True]) else Item.id.not_in(planned)
+            expr = E.id.in_(planned) if _bool(vals or [True]) else E.id.not_in(planned)
         else:
             parts = []
             if keys:
                 rel = select(Item.id).where(Item.project_id == project.id, Item.key.in_(keys))
-                parts.append(Item.id.in_(planned.where(Link.target_id.in_(rel))))
+                parts.append(E.id.in_(planned.where(Link.target_id.in_(rel))))
             if any(str(v).lower() == "none" for v in vals):
-                parts.append(Item.id.not_in(planned))
+                parts.append(E.id.not_in(planned))
             expr = or_(*parts) if parts else false()
     elif name == "type":
-        expr = Item.type_key.in_([str(v) for v in vals])
+        expr = E.type_key.in_([str(v) for v in vals])
     elif name == "state":
-        expr = Item.state.in_([str(v) for v in vals])
+        expr = E.state.in_([str(v) for v in vals])
     elif name == "category":
         cats = {str(v) for v in vals}
-        expr = _state_pairs(project, lambda s: s.category in cats)
+        expr = _state_pairs(project, lambda s: s.category in cats, E)
     elif name in ("owner", "author"):
-        col = Item.owner_id if name == "owner" else Item.created_by
+        col = E.owner_id if name == "owner" else E.created_by
         if c.op == "exists":
             expr = col.is_not(None) if _bool(vals or [True]) else col.is_(None)
         else:
@@ -350,43 +393,43 @@ def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
                 parts.append(col.is_(None))
             expr = or_(*parts) if parts else false()
     elif name in ("created", "updated"):
-        expr = _date_range(Item.created_at if name == "created" else Item.updated_at, vals)
+        expr = _date_range(E.created_at if name == "created" else E.updated_at, vals)
     elif name == "key":
-        expr = Item.key.in_([str(v).upper() for v in vals])
+        expr = E.key.in_([str(v).upper() for v in vals])
     elif name == "title":
-        expr = _contains(Item.title, vals)
+        expr = _contains(E.title, vals)
     elif name == "text":
         terms = " ".join(str(v) for v in vals if str(v).strip())
-        expr = or_(Item.search.op("@@")(func.websearch_to_tsquery("simple", terms)), _contains(Item.description, vals),
-                   _contains(Item.title, vals)) if terms else true()
+        expr = or_(E.search.op("@@")(func.websearch_to_tsquery("simple", terms)), _contains(E.description, vals),
+                   _contains(E.title, vals)) if terms else true()
     elif name == "revision":
-        expr = Item.revision.in_([str(v).upper() for v in vals])
+        expr = E.revision.in_([str(v).upper() for v in vals])
     elif name == "applicability":
         if c.op == "exists":
-            has = and_(Item.applicability.is_not(None), Item.applicability != "")
+            has = and_(E.applicability.is_not(None), E.applicability != "")
             expr = has if _bool(vals or [True]) else not_(has)
         else:
-            expr = _contains(func.coalesce(Item.applicability, ""), vals)
+            expr = _contains(func.coalesce(E.applicability, ""), vals)
     elif name == "released":
-        expr = Item.released_version_id.is_not(None) if _bool(vals) else Item.released_version_id.is_(None)
+        expr = E.released_version_id.is_not(None) if _bool(vals) else E.released_version_id.is_(None)
     elif name == "frozen":
-        frozen = _state_pairs(project, lambda s: s.frozen)
+        frozen = _state_pairs(project, lambda s: s.frozen, E)
         expr = frozen if _bool(vals) else not_(frozen)
     elif name == "suspect":
-        sus = Item.id.in_(select(Link.source_id).where(Link.suspect.is_(True), Link.deleted_at.is_(None)))
+        sus = E.id.in_(select(Link.source_id).where(Link.suspect.is_(True), Link.deleted_at.is_(None)))
         expr = sus if _bool(vals) else not_(sus)
     elif name == "watched":
         from almlight.modules.notifications.models import Subscription
 
-        w = Item.id.in_(select(Subscription.item_id).where(Subscription.user_id == ctx.user_id))
+        w = E.id.in_(select(Subscription.item_id).where(Subscription.user_id == ctx.user_id))
         expr = w if _bool(vals) else not_(w)
     elif name == "checkedout":
         from almlight.modules.files.models import FileCheckout
 
-        co = Item.id.in_(select(FileCheckout.item_id))
+        co = E.id.in_(select(FileCheckout.item_id))
         expr = co if _bool(vals) else not_(co)
     elif name == "attachments":
-        has = func.jsonb_array_length(Item.attachments) > 0
+        has = func.jsonb_array_length(E.attachments) > 0
         expr = has if _bool(vals) else not_(has)
     elif name in ("commits", "commit"):  # linked revisions (Git)
         from almlight.modules.vcs.models import CommitLink, RepoCommit
@@ -396,9 +439,9 @@ def condition_sql(ctx: Context, c: Condition) -> ColumnElement[bool]:
         if name == "commit" and c.op in ("contains", "in") and prefixes:
             linked = linked.join(RepoCommit, RepoCommit.id == CommitLink.commit_id).where(
                 or_(*[RepoCommit.sha.like(f"{p}%") for p in prefixes]))
-            expr = Item.id.in_(linked)
+            expr = E.id.in_(linked)
         else:
-            expr = Item.id.in_(linked) if _bool(vals or [True]) else Item.id.not_in(linked)
+            expr = E.id.in_(linked) if _bool(vals or [True]) else E.id.not_in(linked)
     else:  # pragma: no cover — guarded by field_info
         raise ValidationFailed(f"Unknown query field '{name}'")
     expr = func.coalesce(expr, False)
@@ -420,6 +463,8 @@ class Group(BaseModel):
             raise ValueError("a group has either 'or' or 'and'")
         if not (self.any_of or self.all_of):
             raise ValueError("a group needs conditions")
+        if group_depth(self) > MAX_NESTING:
+            raise ValueError(f"groups can be nested at most {MAX_NESTING} levels deep")
         return self
 
     @property
@@ -438,15 +483,37 @@ class Group(BaseModel):
 
 
 Node = Condition | Group
+Condition.model_rebuild()
 Group.model_rebuild()
 
 
 def leaves(nodes: list[Node]) -> list[Condition]:
-    """Every field condition in a (nested) query — for validation."""
+    """Every field condition in a (nested) query, including those on the far end of link conditions — for
+    validation (a field or link type unknown to the project is refused wherever it stands)."""
     out: list[Condition] = []
     for n in nodes:
-        out.extend(leaves(n.children) if isinstance(n, Group) else [n])
+        if isinstance(n, Group):
+            out.extend(leaves(n.children))
+        else:
+            out.append(n)
+            out.extend(leaves(n.match or []))
     return out
+
+
+def group_depth(n: Node) -> int:
+    """Groups inside groups (a link condition's own conditions start a new count)."""
+    return 1 + max((group_depth(c) for c in n.children), default=0) if isinstance(n, Group) else 0
+
+
+def link_depth(nodes: list[Node]) -> int:
+    """How many link conditions are nested in each other: 0 without ``match``, 1 for ``link.x.in:{state:a}``."""
+    deepest = 0
+    for n in nodes:
+        if isinstance(n, Group):
+            deepest = max(deepest, link_depth(n.children))
+        elif n.match:
+            deepest = max(deepest, 1 + link_depth(n.match))
+    return deepest
 
 
 def node_sql(ctx: Context, n: Node, depth: int = 0) -> ColumnElement[bool]:
@@ -480,16 +547,41 @@ def parse_conditions(raw: Any) -> list[Node]:
     if raw in (None, "", []):
         return []
     if isinstance(raw, str):
+        if len(raw) > MAX_COND_LENGTH:
+            raise ValidationFailed(f"The conditions are longer than {MAX_COND_LENGTH} characters")
         try:
             raw = json.loads(raw)
         except json.JSONDecodeError:
             raise ValidationFailed("cond must be a JSON list of conditions") from None
+        except RecursionError:
+            raise ValidationFailed(_TOO_DEEP) from None
     if not isinstance(raw, list):
         raise ValidationFailed("cond must be a JSON list of conditions")
+    if _raw_depth(raw) > MAX_NESTING * (MAX_LINK_DEPTH + 1):
+        raise ValidationFailed(_TOO_DEEP)
     try:
         return [_node(x) for x in raw]
+    except RecursionError:
+        raise ValidationFailed(_TOO_DEEP) from None
     except Exception as exc:  # noqa: BLE001 — pydantic message is precise enough
         raise ValidationFailed(f"Invalid condition: {exc}") from None
+
+
+_TOO_DEEP = "The conditions are nested too deeply"
+
+
+def _raw_depth(raw: Any) -> int:
+    """Nesting of lists and objects in decoded JSON, counted without recursion (a hostile input must not be able to
+    exhaust the stack here)."""
+    deepest, stack = 0, [(raw, 1)]
+    while stack:
+        node, level = stack.pop()
+        if isinstance(node, (list, dict)):
+            deepest = max(deepest, level)
+            if deepest > 1000:
+                return deepest
+            stack.extend((c, level + 1) for c in (node.values() if isinstance(node, dict) else node))
+    return deepest
 
 
 def sort_expressions(project: Project, sort: str) -> list[Any] | None:
@@ -515,7 +607,7 @@ def sort_expressions(project: Project, sort: str) -> list[Any] | None:
 
 # --- query language -------------------------------------------------------------------------------------------
 
-_TOKEN = re.compile(r'\s*(?:(?P<q>"(?:[^"\\]|\\.)*")|(?P<p>[()\[\]:])|(?P<w>[^\s()\[\]:"]+))')
+_TOKEN = re.compile(r'\s*(?:(?P<q>"(?:[^"\\]|\\.)*")|(?P<p>[()\[\]{}:])|(?P<w>[^\s()\[\]{}:"]+))')
 
 
 def _tokens(text: str) -> list[tuple[str, str, int]]:
@@ -553,10 +645,20 @@ class _Parser:
     and-expression := unary ([AND] unary)*; unary := NOT unary | -clause | ( or-expression ) | clause | word."""
 
     def __init__(self, project: Project, text: str) -> None:
+        if len(text or "") > MAX_QUERY_LENGTH:
+            raise ValidationFailed(f"The query is longer than {MAX_QUERY_LENGTH} characters")
         self.project = project
         self.toks = _tokens(text or "")
         self.i = 0
+        self.depth = 0  # link conditions inside link conditions
+        self.nest = 0   # parentheses, NOT chains and braces inside each other
         self.top_words: list[str] = []
+
+    def enter(self) -> None:
+        self.nest += 1
+        if self.nest > MAX_NESTING:
+            raise ValidationFailed(f"The query is nested too deeply (at most {MAX_NESTING} levels of parentheses, "
+                                   f"NOT and braces, at {self.where()})")
 
     def peek(self, k: int = 0) -> tuple[str, str, int] | None:
         return self.toks[self.i + k] if self.i + k < len(self.toks) else None
@@ -611,7 +713,7 @@ class _Parser:
         start_words = len(self.top_words)
         while True:
             t = self.peek()
-            if t is None or (t[0] == "p" and t[1] == ")") or self.is_word("OR"):
+            if t is None or (t[0] == "p" and t[1] in (")", "}")) or self.is_word("OR"):
                 break
             if self.is_word("AND"):
                 self.i += 1
@@ -635,14 +737,18 @@ class _Parser:
             self.i += 1
             if self.peek() is None:
                 raise ValidationFailed("NOT needs a clause after it")
+            self.enter()
             n = self.unary(False)
+            self.nest -= 1
             if n is None:
                 raise ValidationFailed("NOT applies to conditions, e.g. NOT priority:must")
             n.negate = not n.negate
             return n
         if kind == "p" and val == "(":
             self.i += 1
+            self.enter()
             n = self.or_expr(False)
+            self.nest -= 1
             self.expect(")")
             if n is None:
                 raise ValidationFailed("Empty parentheses")
@@ -664,6 +770,28 @@ class _Parser:
             return None
         return Condition(field="text", op="contains", values=[val])
 
+    def far_end(self, written: str, name: str, info: FieldInfo) -> Condition:
+        """``link.<type>.<dir>:{ conditions on the far end }`` — the braces hold an ordinary query (AND, OR, NOT,
+        groups, further link conditions up to the depth limit)."""
+        if info.kind != "link":
+            raise ValidationFailed(f"Braces {{…}} belong to link conditions (link.<type>.out or link.<type>.in), "
+                                   f"not to '{written}'")
+        self.depth += 1
+        if self.depth > MAX_LINK_DEPTH:
+            raise ValidationFailed(f"Link conditions can be nested at most {MAX_LINK_DEPTH} levels deep "
+                                   f"(at {self.where()})")
+        self.i += 1  # the opening brace
+        self.enter()
+        inner = self.or_expr(False)
+        self.nest -= 1
+        self.expect("}")
+        self.depth -= 1
+        if inner is None:
+            raise ValidationFailed(f"'{written}:{{}}' needs at least one condition between the braces")
+        nested = list(inner.children) if isinstance(inner, Group) and inner.kind == "and" and not inner.negate \
+            else [inner]
+        return Condition(field=name, op="match", match=nested)
+
     def clause(self) -> Condition:
         _kind, val, _pos = self.peek()
         name = _field_name(self.project, val)
@@ -672,6 +800,8 @@ class _Parser:
         t = self.peek()
         if t is None:
             raise ValidationFailed(f"'{val}:' needs a value")
+        if t[1] == "{" and t[0] == "p":
+            return self.far_end(val, name, info)
         if t[1] == "(":
             self.i += 1
             vals = [self.value()]
@@ -706,7 +836,7 @@ def parse_query(project: Project, text: str) -> tuple[str | None, list[Node]]:
     return _Parser(project, text).parse()
 
 
-_PLAIN = re.compile(r"^[^\s()\[\]:\"]+$")
+_PLAIN = re.compile(r"^[^\s()\[\]{}:\"]+$")
 
 
 def _fmt_value(v: Any) -> str:
@@ -725,6 +855,9 @@ def _fmt_condition(c: Condition, custom: dict[str, FieldDef]) -> str | None:
     if name.startswith("field.") and name[6:] in custom and name[6:] not in BUILTIN:
         name = name[6:]
     neg = "NOT " if c.negate else ""
+    if c.op == "match":
+        inner = " ".join(x for x in (_fmt_node(n, custom, False) for n in c.match or []) if x)
+        return f"{neg}{name}:{{{inner}}}"
     if c.field == "text" and c.op == "contains" and not c.negate and len(c.values) == 1:
         return _fmt_value(c.values[0])  # a plain word
     if c.op == "exists":

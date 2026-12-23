@@ -290,11 +290,14 @@ def _bom_line(r: dict[str, Any]) -> dict[str, Any]:
                              "part_number", "project", "redacted") if r.get(k) is not None}
     if r.get("redacted"):
         line["key"] = redacted_text(r["project"])
+    if r.get("rollup"):  # summed fields (mass, cost ...): own, total per piece, delta to the measured value, incomplete
+        line["rollup"] = r["rollup"]
     return line
 
 
 def _bom(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """The bill of materials under an item, or where an item is used."""
+    from almlight.modules.bom import rollup
     from almlight.modules.bom.router import bom_rows, where_used
 
     item = _item(ctx, _str(args, "key"))
@@ -303,9 +306,10 @@ def _bom(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         found = where_used(ctx.project.key, item.key, ctx.user, ctx.db)
         return {"item": item.key, "used_in": [" / ".join(step["key"] for step in path)
                                               for path in found.get("paths", [])][:MAX_ROWS]}
-    rows = bom_rows(ctx.db, ctx.project, item, viewer=ctx.user)[:MAX_ROWS]
-    return {"item": item.key, "title": item.title,
-            "rows": [_bom_line(r) for r in rows]}
+    rows = bom_rows(ctx.db, ctx.project, item, viewer=ctx.user)
+    totals = rollup.apply(rows, ctx.project.model.semantics.bom_rollup_fields)  # of the whole structure
+    return {"item": item.key, "title": item.title, "rows": [_bom_line(r) for r in rows[:MAX_ROWS]],
+            **({"totals": totals} if totals else {})}
 
 
 def _risks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -604,13 +608,23 @@ def schemas(ctx: Context) -> list[dict[str, Any]]:
     return [t.schema() for t in offered(ctx)]
 
 
+def public(value: Any) -> Any:
+    """What a tool tells the model: without the internal keys (a leading underscore, such as the ``_own`` values the BOM
+    rows carry for the roll-up) of the services the tool reads from."""
+    if isinstance(value, dict):
+        return {k: public(v) for k, v in value.items() if not (isinstance(k, str) and k.startswith("_"))}
+    if isinstance(value, list):
+        return [public(v) for v in value]
+    return value
+
+
 def run(ctx: Context, name: str, args: dict[str, Any]) -> dict[str, Any]:
     tool = BY_NAME.get(name)
     if tool is None:
         raise ValidationFailed(f"Unknown tool '{name}'")
     if tool.writes and not ctx.may_write():
         raise Forbidden("This needs the contributor role in the project")
-    return tool.run(ctx, args)
+    return public(tool.run(ctx, args))
 
 
 def preview(ctx: Context, name: str, args: dict[str, Any]) -> dict[str, Any]:

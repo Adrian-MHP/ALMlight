@@ -28,6 +28,9 @@ class Project(Base):
     # Role every signed-in user has in this project besides explicit membership (viewer, contributor, reviewer);
     # None = members only. For example projects and company-wide read access.
     open_role: Mapped[str | None] = mapped_column(String(16))
+    # The project's default information classification: the key of a level of the model's ``markings``; None = unmarked.
+    # Labelling only, no access control (ADR-0049).
+    marking: Mapped[str | None] = mapped_column(String(50))
 
     @property
     def model(self) -> ProjectTemplate:

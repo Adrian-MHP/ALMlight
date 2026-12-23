@@ -36,6 +36,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.fields import MAX_STEPS
 from almlight.modules.items.models import Item
 from almlight.modules.projects.access import Viewer
+from almlight.modules.projects.marking import Stamp, stamp_workbook
 from almlight.modules.projects.metamodel import FieldDef
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import selection
@@ -190,6 +191,7 @@ def _table(db: Session, project: Project, items: list[Item], lay: Layout, *, exc
 
 
 def export_csv(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
+    """No marking inside a CSV (a cell is data the import reads back): file name, header and audit carry it."""
     lay = layout(project)
     _check_size(items, lay)
     rows, _ = _table(db, project, items, lay, excel=False, viewer=viewer)
@@ -200,7 +202,8 @@ def export_csv(db: Session, project: Project, items: list[Item], *, viewer: View
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
-def export_xlsx(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
+def export_xlsx(db: Session, project: Project, items: list[Item], *, viewer: Viewer,
+                marking: Stamp | None = None) -> bytes:
     lay = layout(project)
     _check_size(items, lay)
     rows, firsts = _table(db, project, items, lay, excel=True, viewer=viewer)
@@ -216,6 +219,7 @@ def export_xlsx(db: Session, project: Project, items: list[Item], *, viewer: Vie
             cell.font = _BOLD
     if rows:
         _enum_lists(ws, lay, len(rows))
+    stamp_workbook(wb, marking)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -236,7 +240,8 @@ def _enum_lists(ws: Any, lay: Layout, rows: int) -> None:
         dv.add(f"{letter}2:{letter}{rows + 1}")
 
 
-def export_json(db: Session, project: Project, items: list[Item], *, viewer: Viewer) -> bytes:
+def export_json(db: Session, project: Project, items: list[Item], *, viewer: Viewer,
+                marking: Stamp | None = None) -> bytes:
     lay = layout(project)
     _check_size(items, lay)
     cells = tabular.item_rows(db, project, items, {k: f.type for k, f in lay.fields.items()}, lay.links, viewer=viewer)
@@ -256,6 +261,8 @@ def export_json(db: Session, project: Project, items: list[Item], *, viewer: Vie
         cases.append(case)
     model = {"format": FORMAT, "exported_at": utcnow().astimezone(UTC).isoformat(),
              "project": {"key": project.key, "name": project.name}, "cases": cases}
+    if marking is not None:  # a top-level key the import of this format does not read
+        model["marking"] = marking.as_dict()
     return json.dumps(model, ensure_ascii=False, indent=2).encode("utf-8")
 
 

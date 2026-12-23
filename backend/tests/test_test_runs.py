@@ -1212,7 +1212,7 @@ def test_migration_is_additive_and_safe_on_existing_records(team, project):
     cfg = Config(os.path.join(root, "alembic.ini"))
     cfg.set_main_option("script_location", os.path.join(root, "migrations"))
     head = ScriptDirectory.from_config(cfg).get_heads()
-    assert head == ["e3c4d5f6a7b8"]
+    assert len(head) == 1 and "e3c4d5f6a7b8" in {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions()}
     c = team["contributor"]
     run = mk_run(c, project)
     cases = [tc_item(c, project, f"T{i}") for i in range(3)]

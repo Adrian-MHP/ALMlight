@@ -265,12 +265,19 @@ def test_bom_effectivity_quantity_and_export(page: Page):
     oring = next(r for r in rows[1:] if "SE-13" in r)
     assert oring[header.index("total_quantity")] in ("4", "4.0"), (header, oring)
 
+    # Put the demo quantity back: later tests (the accountability check of the structure views) rely on the seeded 2.
+    bom.get_by_test_id("bom-edit-SE-13").click()
+    page.get_by_test_id("bom-qty").fill("2")
+    page.get_by_test_id("bom-save").click()
+    expect(bom.get_by_test_id("bom-total-SE-13")).to_have_text("2")
+
 
 def test_where_used_paths(page: Page):
     login(page, "alex", DEMO_PW)
     page.goto("/p/DEMO/items/SE-5?tab=where-used")
     where = page.get_by_test_id("where-used")
-    expect(where).to_contain_text("Used in 2 parent")
+    expect(where).to_contain_text("Used in 3 parent")  # two engineering parents and the manufacturing station of the demo
+    expect(where).to_contain_text("MA-2")
     expect(where).to_contain_text("SE-11")
     expect(where).to_contain_text("SE-1")
     expect(where).to_contain_text("SE-2")

@@ -12,7 +12,7 @@ instead of guessing:
 | Tool | What it does |
 |---|---|
 | `project_overview` | The information model — item types with their fields, states and link types — plus the project's numbers. It calls this before it uses a type or field name. |
-| `search_items` | Finds items: by words, by a filter in the project's query language (`type:system_requirement state:approved`, `priority:must`, `updated:-7d`, `owner:me` — `project_overview` names the fields), and by traceability (`link_type=verifies, link_direction=incoming, has_link=false` are the requirements nothing verifies). |
+| `search_items` | Finds items: by words, by a filter in the project's query language (`type:system_requirement state:approved`, `priority:must`, `updated:-7d`, `owner:me` — `project_overview` names the fields; conditions on linked items such as `link.verifies.in:{field.method:analysis}` work too, [15.1](15-work-management.md#151-query-builder-and-query-language)), and by traceability (`link_type=verifies, link_direction=incoming, has_link=false` are the requirements nothing verifies). |
 | `get_item` | One item in full: description, fields, owner, state, version, links, attachments. |
 | `coverage` | Traceability coverage of an item type and the items with gaps. |
 | `impact` | What a change of an item would affect. |
@@ -58,8 +58,11 @@ proposed. Nothing the assistant does bypasses a workflow, a frozen state or the 
 - Only what the assistant reads for the question travels to the language model: the system prompt (project key and
   name, the person's name and role), the conversation, and the answers of the tools it called. The key stays on
   the server; it is never sent to the browser.
-- The question itself is recorded in the audit trail (`assistant.asked`) so an installation can tell who asked
-  what — that is also the reason not to type secrets into the chat.
+- The question itself is recorded in the audit trail (`assistant.asked`, with the model and whether it is local) so an
+  installation can tell who asked what — that is also the reason not to type secrets into the chat. What the tools
+  then put in front of the model is recorded **before** each round is sent (`assistant.data_sent`: model, local or
+  not, the tools, and the keys of the items in their answers — at most 200, with the total), so the trail shows which
+  item content left the installation, even when the model then fails. A round without tool answers writes no entry.
 - **The data leaves the installation.** With Azure OpenAI it goes to the resource in your tenant and region; check
   that the deployment you configure has the data-protection terms your project needs before you point the
   assistant at real customer data.
@@ -83,6 +86,27 @@ Tool answers are therefore cut shorter for local models (8,000 instead of 30,000
 smaller context), and every search answer now carries the filter it applied, so a number cannot be read as
 "everything". Use a local model for lookups and drafts, the cloud model for anything you are going to rely on —
 and check what the assistant says, whichever model wrote it.
+
+**Local models only.** A project can forbid cloud models: `semantics.local_models_only: true` in its information model
+(default off, [chapter 7](07-configuration-guide.md)). The panel then offers only the local models and says so, a
+request for a cloud model — a new conversation, or a conversation that was started with one before the setting — is
+refused (422), and a model that is not running is **not** replaced by a cloud model: without a local model the
+assistant is off for that project and says why. The same setting governs the derivation proposals from a language
+model ([chapter 24](24-derivation-rules.md#247-proposals-from-a-language-model)), where the dialog's preview would
+otherwise send item texts to the model.
+
+**What counts as local.** Ariadne cannot see where an Ollama server's model really runs, so "local" means: the
+installation says the server is inside its own trust boundary (`ALMLIGHT_OLLAMA_LOCAL`, default `true` — this machine
+or a server you operate; set `false` when it is not, and then **no** Ollama model is local) **and** the tag is not a
+cloud-proxied one **and** the server itself listed it. A tag named in `ALMLIGHT_OLLAMA_MODELS` that the server does not
+list — it is unreachable, or an alias whose target nobody can see — fails closed: it is offered with the note "is not
+listed by the model server, so where it runs is not known" but is not local; a local-only project then has no model
+until the server answers again. Ollama can list tags that it forwards to a cloud service: a name ending in `-cloud` or `:cloud`, or
+a listing that names a `remote_host` or `remote_model`, is never local — everything sent to it leaves the machine. The
+note of a model in the picker says "runs on the configured model server" (not "on this machine"). The check is made
+on the server for a new conversation, a question, a streamed question, a confirmation and for derivation; a
+conversation whose model stopped being local is refused with the same message *before* anything it was waiting to
+apply is applied.
 
 A conversation keeps the model it started with (the picker locks once the first answer is in) and the answer
 names the model that wrote it. `ALMLIGHT_ASSISTANT_DEFAULT_MODEL` sets what a new conversation starts with.
@@ -133,8 +157,15 @@ few thousand tokens — a tag with a large window (for example `qwen3:8b-40k`) a
 
 ## 19.6 Limits
 
-- One question can take several model calls (`ALMLIGHT_ASSISTANT_MAX_STEPS`, default 6) and holds a database
-  connection while it runs — fine for a team, not for dozens of people asking at once.
+- One question can take several model calls (`ALMLIGHT_ASSISTANT_MAX_STEPS`, default 6). The process allows
+  `ALMLIGHT_MODEL_CALLS_MAX` (default 3) model runs at the same time and one per person
+  (`ALMLIGHT_MODEL_CALLS_PER_USER`); the next question, confirmation or stream is answered **429** with `Retry-After`
+  (a stream is refused before it starts). The limit is shared with the derivation proposals of a language model
+  ([24.7](24-derivation-rules.md#247-proposals-from-a-language-model)). What has been done so far — the question,
+  applied changes — is saved before each model round, so the request holds **no database connection while the model
+  thinks**; two confirmations of the same conversation at once are serialised on the conversation's row, so
+  what is waiting is applied once and the second one is told there is nothing to confirm; the consequence is that a question stays in the conversation when the model then fails (it used to
+  vanish), and confirmed changes stay applied.
 - The assistant sees the last `ALMLIGHT_ASSISTANT_MAX_HISTORY` messages (default 40) of the conversation, and a
   tool answer is cut off at 30,000 characters — it then asks for a narrower question.
 - It proposes one step at a time: a change of twenty items is twenty proposals, which is deliberate. Bulk edit

@@ -137,6 +137,17 @@ semantics:                             # only needed when keys differ from the d
   function_owner_field: function_owner
   shelf_status_field: shelf_status
   physical_tests_field: physical_tests # integer field of test cases: physical tests one execution costs
+  bom_columns: [part_number, supplier] # item fields shown as columns of the BOM and its export (default = these two)
+  bom_rollup_fields: []                # number / integer fields summed over the structure (default: none), see 12.7
+  local_models_only: false             # true: only local language models, for the assistant and for derivation proposals (19.4, 24.7)
+  bom_views: []                        # [{key, label, links: [structural link types]}]: several structures over the same
+                                       # items, e.g. engineering and manufacturing (default: none = one implicit view)
+  operation_type: null                 # item type of a routing operation (with operation_link; default: none = no routing file)
+  operation_link: null                 # link type assembly -> operation (not structural); see 17.6
+  operation_sequence_field: sequence   # fields of the operation type the routing file reads (17.6)
+  operation_work_center_field: work_center
+  operation_setup_time_field: setup_time
+  operation_run_time_field: run_time
 
 translations:                          # labels in other languages (English label -> translation), see 16-languages
   de:
@@ -144,12 +155,36 @@ translations:                          # labels in other languages (English labe
     "Submit for review": "Zur Prüfung einreichen"
 
 hidden_pages: [timesheet, boards]      # project pages left out of the menu (default: none), see below
+
+markings:                              # information classification levels, lowest first (default: none), see below
+  - {key: public,                label: Public,                color: green}
+  - {key: internal,              label: Internal,              color: blue}
+  - {key: confidential,          label: Confidential,          color: orange}
+  - {key: strictly_confidential, label: Strictly confidential, color: red, text: "Strictly confidential - do not pass on"}
 ```
+
+**Markings.** `markings` names the classification levels of the customer's scheme, lowest first. A level has a `key`
+(letters, digits, underscore; unique), a `label` (translatable like any label), a `color` from the fixed palette
+(`gray`, `green`, `blue`, `cyan`, `yellow`, `orange`, `red`, `grape`) and an optional `text` that replaces the label in
+page headers, footers and banners. At most 10 levels. The model alone does nothing: a manager sets the project's
+default marking in *Settings → Information model* (4.18), and an item type can carry its own marking when
+`semantics.marking_field` names an **enum** field whose option keys are all level keys:
+
+```yaml
+semantics:
+  marking_field: marking               # enum field of the item types; each option key must be a level key
+```
+
+An unknown level, a `marking_field` that is not an enum field of an item type, or an option that is not a level is
+refused when the model is saved. The marking is **labelling, not access control** ([ADR-0049](adr/0049-marking-is-labelling-not-access-control.md)).
+The shipped *Systems Engineering* template carries the four levels above (with German labels) and binds nothing: no
+default and no `marking_field`, so nothing is stamped until a manager sets a marking. The other shipped templates do
+not carry the block; a project adds it in *Settings → Information model* or through a template of its own.
 
 `hidden_pages` keeps a project's menu to what its process needs. It names pages by their path segment under
 `/p/{key}/`: `activity`, `documents`, `structure`, `architecture`, `traceability`, `code`, `evidence`, `chains`,
 `shelf`, `changes`, `verification`, `risks`, `matrices`, `variants`, `baselines`, `connectors`, `plans`, `timeline`,
-`boards`, `timesheet`, `reports`. The dashboard, the items (every item page lives under them) and the settings (where the key is
+`boards`, `timesheet`, `reports`, `structure-compare`. The dashboard, the items (every item page lives under them) and the settings (where the key is
 changed back) cannot be hidden; an unknown or repeated name is refused. A hidden page leaves the side menu and the app
 launcher, and the buttons that lead to it from the dashboard, Plans and Settings disappear. Its **address keeps
 working**, so a deep link — from a dashboard figure, a document view, a code reference or a search hit — still opens
@@ -283,7 +318,30 @@ like the others (`hidden_pages: [matrices]`). Decision record: [ADR-0038](adr/00
 - Features: item types in category `variability` with a `code` field; variants: same category with a `selection`
   (tags) field; feature tree via a structural link type.
 - Structure views use the structural link type(s) and the `level` field of element types (product root = `level: product`).
+- BOM columns and roll-up: `bom_columns` lists item fields (by key) the BOM table and its export show; `bom_rollup_fields`
+  lists `integer` / `number` fields that are summed over the structure (mass, cost, power ...). Both are checked when the
+  model is saved: a key that no item type defines is refused, so is a summed field that is not a number in some item
+  type (a text or an enum cannot be summed), a field that cannot sit in a table cell (`steps`, `diagram`, `keyvalue`)
+  and a column key that is a column of the BOM file itself (`level`, `key`, `type`, `title`, `state` ...). The
+  default columns `[part_number, supplier]` are kept even in a model that has no such field (the BOM leaves them
+  out). A summed field is always a column. A unit is not a setting: write it in the label (`Mass [g]`); the BOM shows
+  what is in square or round brackets at the end of the label as the unit of the column and never converts. The rule
+  of the sum is in [12.7](12-engineering-backbone.md#127-bill-of-materials-effectivity-and-where-used).
+- Structure views: `bom_views: [{key, label, links: [...]}]` names the structures of the product, each made of its own
+  structural link type(s) (e.g. `contains` for engineering, `assembled_from` for manufacturing). Checked when the model
+  is saved: at most 8 views, unique keys, only existing **structural** link types, a link type in one view only, at
+  least one link type per view. The first view is the default. Absent = one implicit view over every structural link
+  type - nothing changes. A link type for a second structure normally has the same line attributes as the first
+  (`quantity`, `unit`, `find_number`, effectivity) and, when its lines may sit on released elements,
+  `editable_on_frozen_source: true`. What each part of the engine does with the views: [12.7](12-engineering-backbone.md#structure-views-structure-compare-and-derive-by-reference).
 - Test runs may have a `variant` field (variant key) for variant-specific verification status.
+
+## 7.4a Derivation rules: engineering knowledge as data
+
+The template block `derivation_rules` holds rules such as "a mechanical component realises a protection function and
+implies an environmental requirement". They are evaluated over a structure or a query, shown as exact proposals and
+applied by a person; a rule that does not fit the model is refused when the model is saved. Syntax, placeholders,
+re-run semantics and limits are in [chapter 24](24-derivation-rules.md).
 
 ## 7.5 Changing the model of a live project
 
@@ -293,10 +351,12 @@ The server checks compatibility before accepting a new configuration:
 - prefixes of item types in use cannot change;
 - new fields, types, states, transitions and link types can be added at any time;
 - removed fields disappear from the UI; old values remain in the version history.
+- a marking level that is in use (the project's default marking, a value of the `marking_field` on an item or in an
+  older version) cannot be removed; the levels' order can be extended but a used level keeps its key.
 
 Each accepted change increments the project's configuration version and is audited.
 
 **Template updates.** When the shipped template gains new item types, fields, link types, link attributes or
-workflows, *Settings → Information model* lists them for existing projects; a manager takes them over in one step.
+workflows (and marking levels), *Settings → Information model* lists them for existing projects; a manager takes them over in one step.
 Only additions are applied — the project's own changes are never overwritten — and the result passes the same
 compatibility check as any model change (API: `GET`/`POST /projects/{k}/template-updates`).

@@ -10,9 +10,12 @@ from sqlalchemy.orm import Session
 
 from almlight.core.errors import Conflict, NotFound, ValidationFailed
 from almlight.modules.audit import service as audit
+from almlight.modules.derivation.model_rules import problems as model_block_problems
+from almlight.modules.derivation.rules import MAX_RULES, problems_by_rule
 from almlight.modules.identity.models import User
-from almlight.modules.items.models import Item
+from almlight.modules.items.models import Item, ItemVersion
 from almlight.modules.links.models import Link
+from almlight.modules.projects.marking import AUDIT_CHANGED
 from almlight.modules.projects.metamodel import ROLE_RANK, available_templates, dump_config, parse_config
 from almlight.modules.projects.models import Project, ProjectMember
 from almlight.modules.workflow.models import ApprovalRequest
@@ -20,11 +23,18 @@ from almlight.modules.workflow.models import ApprovalRequest
 PROJECT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
 
 
-def create_project(db: Session, actor: User, *, key: str, name: str, template_key: str,
-                   description: str | None = None) -> Project:
+def clean_key(key: str | None) -> str:
+    """A project key as it may be stored: upper case, 2-16 letters and digits. The key ends up in file names and in
+    the ``X-Ariadne-Marking`` header, so every way of creating a project (also an archive import) checks it here."""
     key = (key or "").strip().upper()
     if not PROJECT_KEY_RE.match(key):
         raise ValidationFailed("Project key: 2-16 characters, uppercase letters and digits, starting with a letter")
+    return key
+
+
+def create_project(db: Session, actor: User, *, key: str, name: str, template_key: str,
+                   description: str | None = None) -> Project:
+    key = clean_key(key)
     if not (name or "").strip():
         raise ValidationFailed("Project name is required")
     templates = available_templates()
@@ -67,6 +77,87 @@ def update_project(db: Session, actor: User, project: Project, *, name: str | No
     return project
 
 
+def lock_project(db: Session, project: Project) -> None:
+    """Take the project's row lock until the transaction ends, so that two changes of the model or of the marking
+    (a level removed while it is being made the default) run one after the other. Item edits do not take it.
+
+    The row is **reloaded under the lock**: ``config``, ``config_version`` and ``marking`` of the loaded project are
+    what the change that held the lock before us committed, not what they were when this request began. The lock is
+    ``FOR NO KEY UPDATE`` (``key_share``): an item or a link insert takes ``FOR KEY SHARE`` on the project row through
+    its foreign key, which ``FOR UPDATE`` would conflict with (and could deadlock against the audit lock of a bulk
+    import)."""
+    db.flush()  # a refresh drops what is not yet written
+    db.refresh(project, with_for_update={"key_share": True})
+
+
+def set_marking(db: Session, actor: User, project: Project, marking: str | None) -> Project:
+    """Set the project's default information classification: a level of the model's ``markings``, or ``None`` for
+    unmarked. Labelling only: nobody gains or loses access (ADR-0049). Audited as ``project.marking_changed``."""
+    lock_project(db, project)  # one change of the model or the marking at a time (see ``update_config``)
+    marks = project.model.markings  # read under the lock: the levels another change has just committed
+    if marking is not None and marking not in {m.key for m in marks}:
+        raise ValidationFailed(f"Unknown marking '{marking}'" if marks else "The model has no marking levels",
+                               {"markings": [m.key for m in marks]})
+    if marking == project.marking:
+        return project
+    old = project.marking
+    project.marking = marking
+    db.flush()
+    label = next((m.label for m in marks if m.key == marking), None)
+    audit.record(db, actor=actor, action=AUDIT_CHANGED, entity_type="project", entity_id=project.id,
+                 project_id=project.id, details={"from": old, "to": marking},
+                 summary=(f"The marking of {project.key} is now {label}" if marking
+                          else f"{project.key} is no longer marked"))
+    return project
+
+
+def _check_markings(db: Session, project: Project, new: Any) -> list[str]:
+    """A level that is in use — the project's default or the value of an item (head or any older version) — cannot
+    leave the model, and the field that carries it cannot be unbound or moved while items hold a value."""
+    old_keys = {m.key for m in project.model.markings}
+    gone = old_keys - {m.key for m in new.markings}
+    problems: list[str] = []
+    if project.marking and project.marking not in {m.key for m in new.markings}:
+        problems.append(f"Marking level '{project.marking}' is the project's marking and cannot be removed")
+    old_field = project.model.semantics.marking_field
+    if not old_field or not old_keys:
+        return problems
+    # values the items hold now, and in older versions (an archive or a baseline still shows them)
+    used: set[str] = set()
+    for table in (Item, ItemVersion):
+        col = table.fields[old_field].astext
+        stmt = select(col).where(col.in_(sorted(old_keys))).distinct()
+        if table is ItemVersion:
+            stmt = stmt.join(Item, Item.id == ItemVersion.item_id).where(Item.project_id == project.id)
+        else:
+            stmt = stmt.where(Item.project_id == project.id)
+        used |= {v for v in db.execute(stmt).scalars()}
+    for key in sorted(used & gone):
+        problems.append(f"Marking level '{key}' is in use by items and cannot be removed")
+    if used and new.semantics.marking_field != old_field:
+        problems.append(f"The marking field '{old_field}' holds levels on items and cannot be unbound or renamed")
+    return problems
+
+
+def _check_changed_rules(project: Project, new: Any) -> None:
+    """A derivation rule a manager adds or changes must fit the model. A rule that is unchanged but no longer fits —
+    because the model lost a field, type or link the rule names — is kept and listed as invalid (it is not run), so that
+    changing the model, or taking over a template's additions, never fails because of a rule that was already there."""
+    old = {r.key: r.model_dump(by_alias=True) for r in project.model.derivation_rules}
+    bad = problems_by_rule(new.derivation_rules, new)
+    messages = [f"derivation rule '{r.key}': {m}" for r in new.derivation_rules if r.key in bad
+                and old.get(r.key) != r.model_dump(by_alias=True) for m in bad[r.key]]
+    errors = [{"loc": ["derivation_rules"], "msg": m} for m in messages[:10]]
+    block = new.derivation_model  # the language-model block is judged the same way: new or changed must fit
+    if block is not None and (project.model.derivation_model is None
+                              or project.model.derivation_model.model_dump(by_alias=True)
+                              != block.model_dump(by_alias=True)):
+        errors += [{"loc": ["derivation_model"], "msg": f"derivation_model: {m}"}
+                   for m in model_block_problems(block, new)[:10]]
+    if errors:
+        raise ValidationFailed("Invalid configuration", {"errors": errors})
+
+
 def update_config(db: Session, actor: User, project: Project, config: dict[str, Any]) -> Project:
     """Replace the information model after checking it is valid and compatible with existing data."""
     try:
@@ -74,6 +165,8 @@ def update_config(db: Session, actor: User, project: Project, config: dict[str, 
     except ValidationError as exc:
         raise ValidationFailed("Invalid configuration", {"errors": [
             {"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]}) from None
+    lock_project(db, project)  # first: everything below is judged against the model as it is now
+    _check_changed_rules(project, new)
     problems = []
     used_types = db.execute(
         select(Item.type_key).where(Item.project_id == project.id, Item.deleted_at.is_(None)).distinct()
@@ -98,6 +191,7 @@ def update_config(db: Session, actor: User, project: Project, config: dict[str, 
     for t in new.item_types:
         if t.key in used_types and old_prefixes.get(t.key) not in (None, t.prefix):
             problems.append(f"Prefix of '{t.key}' cannot change while items exist")
+    problems += _check_markings(db, project, new)
     if problems:
         raise Conflict("The configuration is not compatible with existing data", {"problems": problems})
     old_version = project.config_version
@@ -192,7 +286,7 @@ def template_updates(project: Project) -> dict[str, Any]:
     cfg = project.model
     empty = {"template": project.template_key, "available": False, "count": 0, "item_types": [], "fields": [],
              "link_types": [], "link_attributes": [], "link_endpoints": [], "workflows": [], "translations": [],
-             "skipped": []}
+             "derivation_rules": [], "derivation_model": [], "markings": [], "skipped": []}
     if shipped is None:
         return empty
     out = dict(empty, available=True, template_version=shipped.version)
@@ -233,16 +327,90 @@ def template_updates(project: Project) -> dict[str, Any]:
         missing = [k for k in labels if k not in have]
         if missing:
             out["translations"].append({"locale": loc, "count": len(missing)})
+    _offer_rules(project, shipped, out)
+    if shipped.markings and not cfg.markings:  # the levels only; binding a field to them is the manager's decision
+        out["markings"].append({"count": len(shipped.markings)})
     out["count"] = sum(len(out[k]) for k in ("item_types", "fields", "link_types", "link_attributes",
-                                              "link_endpoints", "workflows", "translations"))
+                                              "link_endpoints", "workflows", "translations", "derivation_rules",
+                                              "derivation_model", "markings"))
     return out
 
 
+def _offer_model_block(project: Project, shipped: Any, out: dict[str, Any]) -> None:
+    """The shipped language-model block, when the project has none (never replaced, like a rule), if it fits."""
+    block = shipped.derivation_model
+    if block is None:
+        return
+    if project.model.derivation_model is not None:
+        if project.model.derivation_model.model_dump(by_alias=True) != block.model_dump(by_alias=True):
+            out["skipped"].append("Language-model proposals (derivation_model): the project's own version is kept")
+        return
+    try:
+        merged = parse_config(_additions_config(project, shipped, out))
+    except ValidationError:
+        merged = project.model
+    bad = model_block_problems(block, merged)
+    if bad:
+        out["skipped"].append(f"Language-model proposals (derivation_model) do not fit the model: {bad[0]}")
+    else:
+        out["derivation_model"].append({"label": block.label})
+
+
+def _offer_rules(project: Project, shipped: Any, out: dict[str, Any]) -> None:
+    """Derivation rules the shipped template has and the project's model does not (by key). Additive like the rest: a
+    rule the project already has is never replaced, also when it differs (it may be tailored). A rule is offered only
+    if it fits the model the takeover leads to (the item types, fields and links taken over with it count)."""
+    _offer_model_block(project, shipped, out)
+    have = {r.key: r for r in project.model.derivation_rules}
+    new = []
+    for rule in shipped.derivation_rules:
+        mine = have.get(rule.key)
+        if mine is None:
+            new.append(rule)
+        elif mine.model_dump(by_alias=True) != rule.model_dump(by_alias=True):
+            out["skipped"].append(f"Derivation rule '{rule.key}': the project's own version is kept")
+    if not new:
+        return
+    try:
+        merged = parse_config(_additions_config(project, shipped, out))
+    except ValidationError:
+        merged = project.model
+    bad = problems_by_rule(new, merged)
+    room = MAX_RULES - len(have)
+    for rule in new:
+        if rule.key in bad:
+            out["skipped"].append(f"Derivation rule '{rule.key}' does not fit the model: {bad[rule.key][0]}")
+        elif room <= 0:
+            out["skipped"].append(f"Derivation rule '{rule.key}': the model already has {MAX_RULES} rules")
+        else:
+            room -= 1
+            out["derivation_rules"].append({"key": rule.key, "label": rule.label})
+
+
 def apply_template_updates(db: Session, actor: User, project: Project) -> dict[str, Any]:
+    lock_project(db, project)  # first: the additions are built from the model as it is now, not as it was loaded
     diff = template_updates(project)
     if not diff["count"]:
         return diff
     shipped = available_templates()[project.template_key]
+    cfg = _additions_config(project, shipped, diff)
+    wanted = {r["key"] for r in diff["derivation_rules"]}
+    cfg.setdefault("derivation_rules", []).extend(
+        r.model_dump(mode="json", by_alias=True) for r in shipped.derivation_rules if r.key in wanted)
+    if diff["derivation_model"]:
+        cfg["derivation_model"] = shipped.derivation_model.model_dump(mode="json", by_alias=True)
+    if diff["markings"]:
+        cfg["markings"] = [m.model_dump(mode="json") for m in shipped.markings]
+    update_config(db, actor, project, cfg)
+    audit.record(db, actor=actor, action="project.template_updated", entity_type="project", entity_id=project.id,
+                 project_id=project.id, summary=f"Took over {diff['count']} additions from template "
+                 f"'{project.template_key}' v{diff.get('template_version')}", details=diff)
+    return diff
+
+
+def _additions_config(project: Project, shipped: Any, diff: dict[str, Any]) -> dict[str, Any]:
+    """The project's model as a config dict with the additions of ``diff`` (item types, fields, links, workflows,
+    translations) taken over from the shipped template."""
     cfg = dump_config(project.model)
     by_type = {t["key"]: t for t in cfg["item_types"]}
     by_link = {lt["key"]: lt for lt in cfg["link_types"]}
@@ -271,8 +439,4 @@ def apply_template_updates(db: Session, actor: User, project: Project) -> dict[s
         own = cfg.setdefault("translations", {}).setdefault(entry["locale"], {})
         for k, v in shipped.translations.get(entry["locale"], {}).items():
             own.setdefault(k, v)  # tailored translations of the project are kept
-    update_config(db, actor, project, cfg)
-    audit.record(db, actor=actor, action="project.template_updated", entity_type="project", entity_id=project.id,
-                 project_id=project.id, summary=f"Took over {diff['count']} additions from template "
-                 f"'{project.template_key}' v{diff.get('template_version')}", details=diff)
-    return diff
+    return cfg

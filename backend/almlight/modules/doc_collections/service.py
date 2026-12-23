@@ -18,7 +18,9 @@ from almlight.modules.identity.models import User
 from almlight.modules.io.document_export import render_docx, render_pdf
 from almlight.modules.io.document_snapshot import build_snapshot
 from almlight.modules.items.models import Item
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import Viewer, has_role
+from almlight.modules.projects.marking import Stamp
 from almlight.modules.projects.models import Project
 
 
@@ -112,19 +114,36 @@ def entries(db: Session, c: Collection) -> list[tuple[CollectionEntry, Item, Bas
 
 def export_zip(db: Session, project: Project, c: Collection, fmt: str, locale: str | None = None, *,
                viewer: Viewer) -> bytes:
+    return export_zip_marked(db, project, c, fmt, locale, viewer=viewer)[0]
+
+
+def export_zip_marked(db: Session, project: Project, c: Collection, fmt: str, locale: str | None = None, *,
+                      viewer: Viewer) -> tuple[bytes, Stamp | None, int, list[marking.Share]]:
+    """The zip, the information classification it carries (of its documents together, each document is stamped with
+    its own, and the manifest names the zip's), the number of documents and what each project contributed."""
     if fmt not in ("pdf", "docx"):
         raise ValidationFailed("format must be pdf or docx")
     buf = io.BytesIO()
+    parts: list[list[marking.Share]] = []
+    stamps: list[Stamp | None] = []
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         manifest = [f"Collection: {c.name}", f"Status: {c.status}", ""]
         for _, doc, baseline in entries(db, c):
             snap = build_snapshot(db, project, doc, baseline_id=baseline.id, locale=locale, viewer=viewer)
-            data = render_pdf(snap) if fmt == "pdf" else render_docx(snap)
+            stamp, shares = marking.snapshot_marking(db, project, snap, locale)
+            stamps.append(stamp)
+            parts.append(shares)
+            data = render_pdf(snap, marking=stamp) if fmt == "pdf" else render_docx(snap, marking=stamp)
             name = f"{doc.key}-{snap.root.version}.{fmt}"
             z.writestr(name, data)
-            manifest.append(f"{name}\t{snap.root.title}\tbaseline '{baseline.name}' ({baseline.created_at:%Y-%m-%d})")
+            manifest.append(f"{name}\t{snap.root.title}\tbaseline '{baseline.name}' ({baseline.created_at:%Y-%m-%d})"
+                            + (f"\t{stamp.text}" if stamp else ""))
+        shares = marking.merge_shares(project, parts)
+        top = marking.combine(project, (sh.stamp for sh in shares))
+        if top is not None:
+            manifest.insert(2, f"Information classification: {top.text}")
         z.writestr("MANIFEST.txt", "\n".join(manifest))
-    return buf.getvalue()
+    return buf.getvalue(), top, len(stamps), shares
 
 
 def out(db: Session, c: Collection, users: Any) -> dict[str, Any]:

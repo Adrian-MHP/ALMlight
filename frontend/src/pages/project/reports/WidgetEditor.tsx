@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Button, Card, Checkbox, Divider, Grid, Group, Modal, MultiSelect, NumberInput, ScrollArea, SegmentedControl, Select,
+  Alert, Button, Card, Checkbox, Divider, Grid, Group, Modal, MultiSelect, NumberInput, ScrollArea, SegmentedControl, Select,
   Stack, Switch, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
@@ -56,6 +56,7 @@ export function WidgetEditor({ initial, onSave, onClose }: { initial: ReportWidg
     for (const t of selectedTypes) for (const f of model.type(t)?.fields ?? []) if (!m.has(f.key)) m.set(f.key, f);
     return [...m.values()];
   }, [selectedTypes, model]);
+  const numberFields = fieldDefs.filter((f) => f.type === "number" || f.type === "integer");
   const groupOptions = [
     { value: "state", label: tx("State") }, { value: "type", label: tx("Item type") }, { value: "category", label: tx("Category") },
     { value: "owner", label: tx("Owner") },
@@ -103,6 +104,10 @@ export function WidgetEditor({ initial, onSave, onClose }: { initial: ReportWidg
                     }}>{tx("+ Field condition")}</Button>
                   )}
                   <TextInput label={tx("Text search")} value={w.filter?.q ?? ""} onChange={(e) => setFilter({ q: e.currentTarget.value || null })} />
+                  <TextInput label={tx("Query language")} value={w.filter?.ql ?? ""} onChange={(e) => setFilter({ ql: e.currentTarget.value || null })}
+                    placeholder="type:system_requirement NOT link.verifies.in:{field.method:analysis}"
+                    description={tx("The query language of the item list; conditions on linked items are written link.<type>.in:{ … }")}
+                    styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }} data-testid="widget-ql" />
                   <Group grow>
                     <Select label={tx("Only items of variant")} clearable data={variantOptions} value={w.filter?.variant ?? null} onChange={(v) => setFilter({ variant: v })} />
                     <Checkbox mt="lg" label={tx("Only with suspect links")} checked={!!w.filter?.suspect} onChange={(e) => setFilter({ suspect: e.currentTarget.checked || null })} />
@@ -112,8 +117,14 @@ export function WidgetEditor({ initial, onSave, onClose }: { initial: ReportWidg
               {w.type === "kpi" && (
                 <>
                   <Divider label={tx("Metric")} labelPosition="left" />
-                  <SegmentedControl value={w.metric ?? "count"} onChange={(v) => set({ metric: v as "count" | "percent" })}
-                    data={[{ value: "count", label: tx("Count") }, { value: "percent", label: tx("Percentage") }]} data-testid="widget-metric" />
+                  <SegmentedControl value={w.metric ?? "count"} onChange={(v) => set({ metric: v as ReportWidget["metric"] })}
+                    data={[{ value: "count", label: tx("Count") }, { value: "percent", label: tx("Percentage") },
+                      { value: "sum", label: tx("Sum") }, { value: "avg", label: tx("Average") }]} data-testid="widget-metric" />
+                  {(w.metric === "sum" || w.metric === "avg") && (
+                    <Select label={tx("Number field")} description={tx("Items without a value are not counted as zero; they are reported as missing")}
+                      data={numberFields.map((f) => ({ value: f.key, label: f.label }))} value={w.value_field ?? null} searchable
+                      onChange={(v) => set({ value_field: v })} data-testid="widget-value-field" />
+                  )}
                   {w.metric === "percent" && (
                     <MultiSelect label={tx("… of which in state")} data={stateOptions} value={w.percent_of?.states ?? []}
                       onChange={(v) => set({ percent_of: { ...(w.percent_of ?? {}), states: v } })} data-testid="widget-percent-states" />
@@ -186,7 +197,8 @@ export function WidgetEditor({ initial, onSave, onClose }: { initial: ReportWidg
           <Text size="xs" c="dimmed" mb={4}>{tx("Live preview")}</Text>
           <Card withBorder data-testid="widget-preview">
             <Title order={6} mb="sm">{w.title}</Title>
-            <WidgetView widget={debounced} data={preview.data} />
+            {preview.isError && <Alert color="red" variant="light" mb="xs" data-testid="widget-preview-error">{preview.error.message}</Alert>}
+            <WidgetView widget={debounced} data={preview.isError ? undefined : preview.data} />
           </Card>
         </Grid.Col>
       </Grid>

@@ -4,7 +4,9 @@ import { Outlet, useParams } from "react-router-dom";
 import { useConfig, useProject } from "@/api/hooks";
 import type { Project, Role } from "@/api/types";
 import { Model } from "@/lib/model";
+import { MarkingBanner } from "@/components/MarkingBanner";
 import { NotFound } from "@/components/NotFound";
+import { markingLevel } from "@/lib/marking";
 import { tx } from "@/lib/i18n";
 
 interface ProjectCtx {
@@ -41,9 +43,13 @@ export function ProjectLayout() {
 
   if (project.isError) return <NotFound message={tx("Project {key} not found or not accessible.", { key: key })} />;
   if (!value) return <Center mt={80}><Loader /></Center>;
+  // the project's default marking, as a band above and below every project page (a label, not access control)
+  const level = markingLevel(value.model.config, value.project.marking);
   return (
     <Ctx.Provider value={value}>
+      {level && <MarkingBanner level={level} position="top" />}
       <Outlet />
+      {level && <MarkingBanner level={level} position="bottom" />}
     </Ctx.Provider>
   );
 }

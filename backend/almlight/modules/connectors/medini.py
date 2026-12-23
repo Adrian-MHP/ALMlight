@@ -33,6 +33,7 @@ from almlight.modules.io.xlsx_safe import escape_cell
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
 from almlight.modules.projects.access import Viewer, may_read, project_keys
+from almlight.modules.projects.marking import Stamp, stamp_workbook
 from almlight.modules.projects.models import Project
 
 SYSTEM = "medini"
@@ -258,7 +259,7 @@ FMEA_HEADERS = ["ID", "Function", "Failure mode", "Failure effect", "Severity", 
                 "Detection", "RPN", "Recommended action", "Ariadne key"]
 
 
-def _xlsx(headers: list[str], rows: list[list[Any]], title: str) -> bytes:
+def _xlsx(headers: list[str], rows: list[list[Any]], title: str, marking: Stamp | None = None) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = title
@@ -267,6 +268,7 @@ def _xlsx(headers: list[str], rows: list[list[Any]], title: str) -> bytes:
         ws.append([escape_cell(c) for c in r])  # text from items never becomes a formula
     for i, h in enumerate(headers, start=1):
         ws.column_dimensions[ws.cell(1, i).column_letter].width = max(12, min(48, len(h) + 4))
+    stamp_workbook(wb, marking)  # header, footer and properties; the cells stay what the import reads back
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -298,8 +300,19 @@ def _source_ids(db: Session, project: Project, item_ids: list) -> dict[Any, str]
         ExternalRef.item_id.in_(item_ids))).all())
 
 
-def export_hara(db: Session, project: Project, *, viewer: Viewer) -> bytes:
+def workbook(kind: str, rows: list[list[Any]], marking: Stamp | None = None) -> bytes:
+    """The Excel table of ``hara`` or ``fmea`` rows, stamped."""
+    return _xlsx(HARA_HEADERS, rows, "HARA", marking) if kind == "hara" else _xlsx(FMEA_HEADERS, rows, "FMEA", marking)
+
+
+def export_hara(db: Session, project: Project, *, viewer: Viewer, marking: Stamp | None = None) -> bytes:
     """One row per hazardous event and safety goal; IDs from medini are kept so the table goes back unchanged."""
+    return _xlsx(HARA_HEADERS, hara_table(db, project, viewer=viewer)[0], "HARA", marking)
+
+
+def hara_table(db: Session, project: Project, *, viewer: Viewer) -> tuple[list[list[Any]], list[Any]]:
+    """The HARA rows, and the ids of the items of other projects the rows name (key, title, safe state, FTTI of a
+    goal the viewer may read): the marking of the file has to cover them."""
     hazards = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == "hazard",
                                             Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
     goals = _mitigations(db, project, [h.id for h in hazards])
@@ -321,22 +334,32 @@ def export_hara(db: Session, project: Project, *, viewer: Viewer) -> bytes:
                          gid, gtext, g.fields.get("safe_state") if g and not hidden else None,
                          g.fields.get("ftti") if g and not hidden else None,
                          h.key])
-    return _xlsx(HARA_HEADERS, rows, "HARA")
+    reached = [g.id for gs in goals.values() for g in gs if g.project_id != project.id and g.id not in unseen]
+    return rows, reached
 
 
-def export_fmea(db: Session, project: Project, *, viewer: Viewer) -> bytes:
+def export_fmea(db: Session, project: Project, *, viewer: Viewer, marking: Stamp | None = None) -> bytes:
+    return _xlsx(FMEA_HEADERS, fmea_table(db, project, viewer=viewer)[0], "FMEA", marking)
+
+
+def fmea_table(db: Session, project: Project, *, viewer: Viewer) -> tuple[list[list[Any]], list[Any]]:
+    """The FMEA rows, and the ids of the items of other projects the rows name (key and title of an action the viewer
+    may read)."""
     risks = db.execute(select(Item).where(Item.project_id == project.id, Item.type_key == "risk",
                                           Item.deleted_at.is_(None)).order_by(Item.seq)).scalars().all()
     mitig = _mitigations(db, project, [r.id for r in risks])
     rows = []
+    reached = []
     ids = _source_ids(db, project, [r.id for r in risks])
     for r in risks:
         f = r.fields
         element, _, mode = r.title.partition(": ") if ": " in r.title else ("", "", r.title)
         actions = "; ".join(_hidden_cell(db, m) if not may_read(db, viewer, m.project_id, project)
                             else f"{m.key} {m.title}" for m in mitig.get(r.id, []))
+        reached += [m.id for m in mitig.get(r.id, []) if m.project_id != project.id
+                    and may_read(db, viewer, m.project_id, project)]
         rows.append([ids.get(r.id, "").removeprefix("fmea:") or r.key, element or None, f.get("failure_mode") or mode,
                      f.get("effect"), f.get("severity"),
                      f.get("cause"), f.get("occurrence"), f.get("detection"), f.get("rpn"),
                      "\n".join(x for x in (f.get("mitigation"), actions) if x) or None, r.key])
-    return _xlsx(FMEA_HEADERS, rows, "FMEA")
+    return rows, reached

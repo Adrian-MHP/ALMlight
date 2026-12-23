@@ -4,21 +4,22 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from almlight.core.db import get_db
 from almlight.core.deps import current_user, ui_locale
-from almlight.core.errors import NotFound
+from almlight.core.errors import NotFound, ValidationFailed
 from almlight.core.i18n import tr
 from almlight.core.schemas import Ok, Page, UserDirectory
 from almlight.modules.audit import service as audit_svc
 from almlight.modules.audit.models import AuditEntry
 from almlight.modules.collab.router import flush_item
 from almlight.modules.identity.models import User
-from almlight.modules.items import bulk, service, storage
+from almlight.modules.images.service import UnsupportedMedia
+from almlight.modules.items import bulk, service, storage, thumbnails
 from almlight.modules.items import query as item_query
 from almlight.modules.items.models import Comment, Item, ItemVersion
 from almlight.modules.items.schemas import (
@@ -36,6 +37,7 @@ from almlight.modules.items.schemas import (
     version_out,
 )
 from almlight.modules.links import service as links_svc
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project, may_read, redacted_ref
 from almlight.modules.projects.models import Project
 from almlight.modules.workflow.models import WorkflowEvent
@@ -131,9 +133,29 @@ def create_item(project_key: str, body: ItemIn, user: User = Depends(current_use
                 db: Session = Depends(get_db)) -> ItemDetailOut:
     project = get_project(db, project_key, user, "contributor")
     parent = service.get_item(db, project, body.parent) if body.parent else None
+    if parent is None and (body.parent_attributes or body.parent_link):
+        raise ValidationFailed("The attributes and the link type of a line need a parent to place the item under",
+                               {"fields": {"parent": "needs a parent"}})
+    link_type = None
+    if parent is not None and (body.view or body.parent_link):  # the line is made of a link type of the chosen view
+        from almlight.modules.bom.views import resolve_view
+
+        within = list(resolve_view(project, body.view).links) if body.view else None
+        if body.parent_link:
+            if within is not None and body.parent_link not in within:
+                raise ValidationFailed(f"'{body.parent_link}' is not a link type of the view '{body.view}'",
+                                       {"links": within})
+            wanted = project.model.link_type(body.parent_link)
+            if wanted is None or not wanted.structural or not wanted.allows(parent.type_key, body.type):
+                raise ValidationFailed(f"'{body.parent_link}' is not a structural link type that allows "
+                                       f"{parent.type_key} to contain {body.type}")
+            link_type = body.parent_link
+        else:
+            link_type = service._structural_type_for(project, parent.type_key, body.type, within)
     item = service.create_item(db, project, user, type_key=body.type, title=body.title, description=body.description,
                                fields=body.fields, applicability=body.applicability, owner_id=body.owner_id,
-                               parent=parent, position=body.position)
+                               parent=parent, parent_link_type=link_type, parent_attributes=body.parent_attributes,
+                               position=body.position)
     db.commit()
     return item_detail(db, project, item, UserDirectory(db))
 
@@ -265,13 +287,29 @@ def workflow_events(project_key: str, item_key: str, user: User = Depends(curren
 # --- attachments ----------------------------------------------------------------------------
 
 
-@router.post("/items/{item_key}/attachments", response_model=ItemDetailOut, status_code=201)
-def upload(project_key: str, item_key: str, file: UploadFile = File(...), user: User = Depends(current_user),
-           db: Session = Depends(get_db)) -> ItemDetailOut:
+@router.post("/items/{item_key}/attachments", response_model=ItemDetailOut, status_code=201,
+             summary="Attach one file (file) or several at once (files, at most 20)")
+def upload(project_key: str, item_key: str, file: UploadFile | None = File(default=None),
+           files: list[UploadFile] = File(default_factory=list),
+           files_brackets: list[UploadFile] = File(default_factory=list, alias="files[]"),
+           user: User = Depends(current_user), db: Session = Depends(get_db)) -> ItemDetailOut:
+    """One file in ``file`` as always (one new iteration). Several in ``files`` (also accepted as ``files[]``): one new
+    iteration, one suspect pass and one audit entry for all of them, all or nothing - one refused file refuses the
+    upload and nothing is attached. Files that claim to be PNG, JPEG, GIF or WebP must be readable images."""
     project = get_project(db, project_key, user, "contributor")
     item = service.get_item(db, project, item_key)
-    service.add_attachment(db, project, user, item, filename=file.filename or "file",
-                           content_type=file.content_type or "application/octet-stream", stream=file.file)
+    many = [*files, *files_brackets]
+    if file is not None and not many:
+        service.add_attachment(db, project, user, item, filename=file.filename or "file",
+                               content_type=file.content_type or "application/octet-stream", stream=file.file)
+    else:
+        sent = ([file] if file is not None else []) + many
+        if len(sent) > service.MAX_FILES_PER_UPLOAD:  # before anything is read or stored
+            raise ValidationFailed(f"At most {service.MAX_FILES_PER_UPLOAD} files per upload",
+                                   {"max_files": service.MAX_FILES_PER_UPLOAD})
+        service.add_attachments(db, project, user, item, [
+            service.IncomingFile(f.filename or "file", f.content_type or "application/octet-stream", f.file)
+            for f in sent])
     db.commit()
     return item_detail(db, project, item, UserDirectory(db))
 
@@ -281,20 +319,58 @@ INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "applicati
 
 @router.get("/items/{item_key}/attachments/{attachment_id}")
 def download(project_key: str, item_key: str, attachment_id: str, version: int | None = None, inline: bool = False,
-             user: User = Depends(current_user), db: Session = Depends(get_db)) -> FileResponse:
-    """Download a file; ``inline=true`` shows images and PDFs in the browser (other types always download)."""
+             user: User = Depends(current_user), db: Session = Depends(get_db),
+             locale: str = Depends(ui_locale)) -> FileResponse:
+    """Download a file; ``inline=true`` shows images and PDFs in the browser (other types always download). The file
+    is evidence and stays byte-identical, with the item's marking it gets the header ``X-Ariadne-Marking`` and the
+    audit entry ``export.marked``, not a new name."""
     project = get_project(db, project_key, user)
     item = service.get_item(db, project, item_key)
     meta = service.find_attachment(db, item, attachment_id, version)
     path = storage.blob_path(meta["sha256"])
     if not path.exists():
         raise NotFound("File content missing in the file store")
+    stamp = marking.item_stamp(project, item, locale)
+    marking.record_export(db, user, project, stamp, kind="attachment", count=1, filename=meta["filename"],
+                          related_ids=[item.id])
+    if stamp is not None:
+        db.commit()
     ctype = meta["content_type"].split(";")[0].strip().lower()
     if inline and ctype in INLINE_TYPES:
         headers = {} if ctype == "application/pdf" else {"Content-Security-Policy": "default-src 'none'; sandbox"}
         return FileResponse(path, media_type=ctype, filename=meta["filename"], content_disposition_type="inline",
-                            headers=headers)
-    return FileResponse(path, media_type=meta["content_type"], filename=meta["filename"])
+                            headers={**headers, **marking.headers(stamp)})
+    return FileResponse(path, media_type=meta["content_type"], filename=meta["filename"],
+                        headers=marking.headers(stamp))
+
+
+@router.get("/items/{item_key}/attachments/{attachment_id}/thumbnail", summary="Thumbnail of an attached image")
+def thumbnail(project_key: str, item_key: str, attachment_id: str, request: Request,
+              size: int = thumbnails.DEFAULT_SIZE, version: int | None = None, user: User = Depends(current_user),
+              db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
+    """A JPEG of the image, longest edge ``size`` (128, 256 or 512), without metadata and with the camera orientation
+    applied. Derived from the original, cached by its hash; the original is never changed. Not an image (or an SVG,
+    which is never rendered): 415; more than 64 megapixels (JPEG) or 32 megapixels (other formats): 413; two other
+    images are being decoded and the wait is over: 503 with ``Retry-After``. ``Cache-Control: no-store``: a photo
+    does not stay in a browser cache after sign-out."""
+    project = get_project(db, project_key, user)
+    item = service.get_item(db, project, item_key)
+    meta = service.find_attachment(db, item, attachment_id, version)
+    if size not in thumbnails.SIZES:
+        raise ValidationFailed(f"The thumbnail size must be one of {', '.join(str(s) for s in thumbnails.SIZES)}")
+    if meta["content_type"].split(";")[0].strip().lower() == "image/svg+xml":
+        raise UnsupportedMedia("SVG is not rendered: it can carry scripts")
+    if not storage.exists(meta["sha256"]):
+        raise NotFound("File content missing in the file store")
+    path = thumbnails.thumbnail(meta["sha256"], size)
+    etag = f'"{meta["sha256"][:32]}-{size}"'
+    headers = {"ETag": etag, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+               "Content-Security-Policy": "default-src 'none'; sandbox",
+               **marking.headers(marking.item_stamp(project, item, locale))}  # a preview: header, no audit entry
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type="image/jpeg", headers=headers, content_disposition_type="inline",
+                        filename=f"thumb-{size}-{meta['filename'].rsplit('.', 1)[0][:100]}.jpg")
 
 
 @router.delete("/items/{item_key}/attachments/{attachment_id}", response_model=ItemDetailOut)
@@ -410,11 +486,17 @@ def undelete(project_key: str, item_key: str, user: User = Depends(current_user)
 
 @router.get("/items/{item_key}/tree")
 def tree(project_key: str, item_key: str, depth: int = Query(default=10, ge=1, le=30),
-         content: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
-    """The structural sub-tree below an item — a live document outline or a product structure."""
+         content: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db),
+         view: str | None = None) -> dict[str, Any]:
+    """The structural sub-tree below an item — a live document outline or a product structure. Without ``view`` every
+    structure counts (all views); with it only the lines of that structure view."""
     project = get_project(db, project_key, user)
     root = service.get_item(db, project, item_key)
     structural = project.model.structural_link_types()
+    if view:
+        from almlight.modules.bom.views import resolve_view
+
+        structural = list(resolve_view(project, view).links)
     users = UserDirectory(db)
     projects: dict[uuid.UUID, Project] = {project.id: project}
 

@@ -10,17 +10,19 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from almlight.core.db import utcnow
-from almlight.core.errors import DomainError, NotFound, ValidationFailed
-from almlight.modules.assistant import llm, tools
+from almlight.core.errors import Conflict, DomainError, NotFound, ValidationFailed
+from almlight.modules.assistant import llm, policy, tools
 from almlight.modules.assistant.models import AssistantMessage, AssistantThread
 from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
@@ -30,6 +32,7 @@ log = logging.getLogger("almlight.assistant")
 MAX_RESULT_CHARS = 30_000
 MAX_RESULT_CHARS_LOCAL = 8_000  # local models have a much smaller context
 TITLE_CHARS = 120
+MAX_AUDIT_KEYS = 200  # item keys one audit entry names
 
 SYSTEM_PROMPT = """You are the assistant of Ariadne, an ALM/PLM system for engineering teams. You work inside the
 project {project_key} ({project_name}) for {user_name}, whose role there is {role}.
@@ -69,7 +72,9 @@ def threads(db: Session, project: Project, user: User, limit: int = 30) -> list[
 
 
 def create_thread(db: Session, project: Project, user: User, model: str | None = None) -> AssistantThread:
-    chosen = llm.resolve(model)
+    chosen = policy.resolve(project, model)  # a cloud model is refused where the project allows local ones only
+    if chosen is None and policy.local_only(project):
+        raise ValidationFailed(policy.NONE_LOCAL)
     if model and (chosen is None or chosen.id != model):
         raise ValidationFailed(f"The language model '{model}' is not available in this installation")
     thread = AssistantThread(project_id=project.id, user_id=user.id, title="", pending=[],
@@ -162,13 +167,54 @@ def _run_tool(ctx: tools.Context, call: dict[str, Any], limit: int = MAX_RESULT_
         return _result_text({"error": f"{type(exc).__name__}: {exc}"[:300]}, limit), False
 
 
-def _answer(messages: list[dict[str, Any]], schemas: list[dict[str, Any]], model: llm.Model | None,
+def _answer(db: Session, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], model: llm.Model | None,
             stream: bool) -> Iterator[tuple[str, Any]]:
-    """One round with the model, either in one piece or while it writes."""
+    """One round with the model, either in one piece or while it writes.
+
+    What has been done so far (the question, applied changes) is committed first: the model takes seconds to minutes,
+    and the request must not hold a database connection for that long (the pool is small). The next database access
+    takes a connection again."""
+    db.commit()
     if stream:
         yield from llm.chat_stream(messages, schemas, model=model)
     else:
         yield "reply", llm.chat(messages, schemas, model=model)
+
+
+def _audit_sent(db: Session, project: Project, user: User, thread: AssistantThread, model: llm.Model,
+                since: int) -> int:
+    """Record what the tools put into the conversation since message ``since`` and the model is about to read: the model
+    (and whether it is local), the tools and the keys of the items their answers contain. Written before the round is
+    sent, so the entry stands even when the model then fails. Returns the highest message number looked at."""
+    rows = db.execute(select(AssistantMessage.seq, AssistantMessage.role, AssistantMessage.content,
+                             AssistantMessage.meta).where(AssistantMessage.thread_id == thread.id,
+                                                          AssistantMessage.seq > since)).all()
+    top = max((r.seq for r in rows), default=since)
+    answers = [r for r in rows if r.role == "tool"]
+    prefixes = sorted({t.prefix for t in project.model.item_types})
+    keys: list[str] = []
+    if prefixes and answers:
+        found = re.compile(r"\b(?:" + "|".join(prefixes) + r")-\d{1,9}\b")
+        keys = list(dict.fromkeys(k for r in answers for k in found.findall(r.content or "")))
+    if answers:
+        names = sorted({(r.meta or {}).get("name") or "" for r in answers} - {""})
+        audit.record(db, actor=user, action="assistant.data_sent", entity_type="project", entity_id=project.id,
+                     project_id=project.id,
+                     summary=f"Sent the answers of {len(answers)} tool call(s) to the language model {model.label}",
+                     details={"thread": str(thread.id), "model": model.id, "local": model.local, "tools": names,
+                              "keys": keys[:MAX_AUDIT_KEYS], "keys_total": len(keys)})
+    return top
+
+
+def require_model(project: Project, thread: AssistantThread) -> llm.Model:
+    """The model this conversation talks to, checked against the project's policy; never the installation's default
+    when the project has none it may use (that default could be a cloud model)."""
+    model = policy.resolve(project, thread.model or None)  # raises for a model the project forbids
+    if model is None:
+        raise ValidationFailed(policy.NONE_LOCAL if policy.local_only(project) else
+                               "The AI assistant is not configured on this installation "
+                               "(endpoint, key and deployment of the language model are missing)")
+    return model
 
 
 def _loop(db: Session, thread: AssistantThread, ctx: tools.Context, stream: bool = False) -> Iterator[dict[str, Any]]:
@@ -180,11 +226,15 @@ def _loop(db: Session, thread: AssistantThread, ctx: tools.Context, stream: bool
 
     steps = get_settings().assistant_max_steps
     schemas = tools.schemas(ctx)
-    model = llm.resolve(thread.model or None)
+    model = require_model(ctx.project, thread)
     limit = _limit(model)
+    # the tool answers after the last thing the model said are what it has not read yet
+    seen = db.execute(select(func.coalesce(func.max(AssistantMessage.seq), 0)).where(
+        AssistantMessage.thread_id == thread.id, AssistantMessage.role == "assistant")).scalar_one()
     for _ in range(steps):
         reply = None
-        for kind, value in _answer(_history(db, thread, ctx), schemas, model, stream):
+        seen = _audit_sent(db, ctx.project, ctx.user, thread, model, seen)
+        for kind, value in _answer(db, _history(db, thread, ctx), schemas, model, stream):
             if kind == "delta":
                 yield {"type": "delta", "text": value}
             else:
@@ -232,9 +282,7 @@ def _begin_ask(db: Session, project: Project, user: User, thread: AssistantThrea
         raise ValidationFailed("Write a question for the assistant")
     if len(text) > 8000:
         raise ValidationFailed("The question is too long (at most 8000 characters)")
-    if not llm.enabled():
-        raise ValidationFailed("The AI assistant is not configured on this installation "
-                               "(endpoint, key and deployment of the language model are missing)")
+    model = require_model(project, thread)  # also refuses a conversation started before the project went local-only
     ctx = tools.Context(db=db, project=project, user=user)
     if thread.pending:  # a new question drops proposals that were waiting
         _settle(db, thread, ctx, approve=False, note="The person asked something else instead.")
@@ -243,7 +291,8 @@ def _begin_ask(db: Session, project: Project, user: User, thread: AssistantThrea
     _add(db, thread, "user", text)
     audit.record(db, actor=user, action="assistant.asked", entity_type="project", entity_id=project.id,
                  project_id=project.id, summary=f"Asked the assistant in {project.key}",
-                 details={"thread": str(thread.id), "question": text[:TITLE_CHARS]})
+                 details={"thread": str(thread.id), "question": text[:TITLE_CHARS], "model": model.id,
+                          "local": model.local})
     return ctx
 
 
@@ -265,7 +314,7 @@ def ask_stream(db: Session, project: Project, user: User, thread: AssistantThrea
 def _settle(db: Session, thread: AssistantThread, ctx: tools.Context, *, approve: bool, note: str = "") -> int:
     """Apply or discard the waiting proposals and tell the model what happened."""
     applied = 0
-    limit = _limit(llm.resolve(thread.model or None))  # a local model has a much smaller context
+    limit = _limit(_shown_model(ctx.project, thread))  # a local model has a much smaller context
     for call in thread.pending:
         if approve and not call.get("error"):
             content, ok = _run_tool(ctx, call, limit)
@@ -285,8 +334,22 @@ def _settle(db: Session, thread: AssistantThread, ctx: tools.Context, *, approve
 
 def _begin_confirm(db: Session, project: Project, user: User, thread: AssistantThread,
                    approve: bool) -> tuple[tools.Context, int]:
+    # Two confirmations of the same conversation must not both apply what is waiting: take the row lock and read the
+    # proposals again. The lock lasts until the next commit, and the model call that follows (``_answer``) commits
+    # before every round, so it is held for the settling of the proposals only. A second confirmation that arrives in
+    # that moment does not wait for the lock (it would hold a worker and a database connection): it is told at once
+    # that the first one is running (409). One that comes after finds nothing waiting (422). The gate's per-person
+    # limit does not cover this when it is off.
+    try:
+        db.refresh(thread, with_for_update={"nowait": True})
+    except OperationalError as exc:
+        if (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) != "55P03":  # lock_not_available
+            raise
+        db.rollback()
+        raise Conflict("This conversation is already being confirmed - wait for it to finish") from None
     if not thread.pending:
         raise ValidationFailed("There is nothing waiting for confirmation")
+    require_model(project, thread)  # before anything is applied: the follow-up needs a model the project may use
     ctx = tools.Context(db=db, project=project, user=user)
     if approve and not ctx.may_write():
         raise ValidationFailed("Changing the project needs the contributor role")
@@ -314,8 +377,15 @@ def confirm_stream(db: Session, project: Project, user: User, thread: AssistantT
     yield from _loop(db, thread, ctx, stream=True)
 
 
+def _shown_model(project: Project, thread: AssistantThread) -> llm.Model | None:
+    """The model of a conversation among the ones the project allows (never raises: it is for display and limits)."""
+    available = policy.allowed(project)
+    return next((m for m in available if m.id == thread.model), available[0] if available else None)
+
+
 def state(db: Session, thread: AssistantThread) -> dict[str, Any]:
-    model = llm.resolve(thread.model or None)
+    project = db.get(Project, thread.project_id)
+    model = _shown_model(project, thread) if project is not None else llm.resolve(thread.model or None)
     return {"id": str(thread.id), "title": thread.title or "…",
             "model": model.id if model else None, "model_label": model.label if model else None,
             "messages": [message_out(m) for m in messages(db, thread)],

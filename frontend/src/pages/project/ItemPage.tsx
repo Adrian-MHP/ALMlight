@@ -4,7 +4,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import {
-  IconArrowBackUp, IconDots, IconHistory, IconDownload, IconEdit, IconFileText, IconGitBranch, IconLock, IconSitemap, IconTrash,
+  IconArrowBackUp, IconDots, IconHistory, IconDownload, IconEdit, IconFileText, IconGitBranch, IconLock, IconPrinter, IconSitemap, IconTrash,
 } from "@tabler/icons-react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, downloadUrl } from "@/api/client";
@@ -12,8 +12,10 @@ import { useItem, useItemApprovals, useLinks, useProjectMutation, useTransitions
 import type { ItemDetail, TransitionOption, Version } from "@/api/types";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { StateBadge, TypeBadge } from "@/components/badges";
+import { MarkingBadge } from "@/components/MarkingBanner";
 import { FieldsView } from "@/components/FieldsForm";
 import { ItemPicker } from "@/components/ItemPicker";
+import { PrintLabelsDialog } from "@/components/PrintLabelsDialog";
 import { RichText } from "@/components/rich/RichText";
 import { LiveEditor, ParticipantAvatars } from "@/collab/LiveEditor";
 import { useLive, usePresenceLocation } from "@/live/LiveProvider";
@@ -23,6 +25,7 @@ import { WhereUsedTab } from "./item/WhereUsedTab";
 import { NotFound } from "@/components/NotFound";
 import { ActionPrompt } from "@/components/PasswordPrompt";
 import { fmtDateTime } from "@/lib/format";
+import { itemMarking } from "@/lib/marking";
 import { CATEGORY_COLORS } from "@/lib/model";
 import { useRemember } from "@/lib/recent";
 import { ItemFormModal } from "./ItemFormModal";
@@ -45,7 +48,7 @@ import { tm, tx } from "@/lib/i18n";
 
 export function ItemPage() {
   const { itemKey = "" } = useParams();
-  const { key, model } = useProjectCtx();
+  const { key, model, project } = useProjectCtx();
   const { data: item, isLoading, isError } = useItem(key, itemKey.toUpperCase());
   const [vparams] = useSearchParams();
   const requested = vparams.get("version") ? Number(vparams.get("version")) : null;
@@ -68,6 +71,7 @@ export function ItemPage() {
   const timed = item.type_key === sem.task_type || !!typeDef?.fields.some((f) => f.key === sem.estimate_field);
   const hasStructure = model.config.link_types.some((lt) => lt.structural && lt.sources.includes(item.type_key));
   const canBeUsed = model.structureTargets.includes(item.type_key);
+  const itemLevel = itemMarking(model.config, project, item);
   return (
     <>
       <Breadcrumbs mb="xs" separator="›">
@@ -85,6 +89,7 @@ export function ItemPage() {
             <Text className="item-key" size="lg" data-testid="item-key">{item.key}</Text>
             <TypeBadge typeKey={item.type_key} />
             <StateBadge item={item} size="md" />
+            {itemLevel && <MarkingBadge level={itemLevel} />}
             <Tooltip label={tx("Revision.iteration — revisions are released generations, iterations are saves in between")}>
               <Badge variant="default" className="mono" data-testid="item-version">{item.version}</Badge>
             </Tooltip>
@@ -272,6 +277,7 @@ function WorkflowBar({ item }: { item: ItemDetail }) {
   const navigate = useNavigate();
   const transitions = useTransitions(key, item.key).data ?? [];
   const [editing, setEditing] = useState(false);
+  const [labeling, setLabeling] = useState(false);
   const [pending, setPending] = useState<TransitionOption | null>(null);
   const [revising, setRevising] = useState(false);
   const typeDef = model.type(item.type_key);
@@ -326,12 +332,14 @@ function WorkflowBar({ item }: { item: ItemDetail }) {
           {typeDef?.document && <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={downloadUrl(`/projects/${key}/items/${item.key}/export.docx`)}>{tx("Export Word")}</Menu.Item>}
           {typeDef?.document && <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={downloadUrl(`/projects/${key}/items/${item.key}/export.pdf`)}>{tx("Export PDF")}</Menu.Item>}
           <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={downloadUrl(`/projects/${key}/items/${item.key}/reqif`)}>{tx("Export ReqIF (sub-tree)")}</Menu.Item>
+          <Menu.Item leftSection={<IconPrinter size={16} />} onClick={() => setLabeling(true)} data-testid="item-print-label">{tx("Print label")}</Menu.Item>
           {can("manager") && !item.released_version && (
             <Menu.Item color="red" leftSection={<IconTrash size={16} />} onClick={() => { if (confirm(tx("Delete {key}?", { key: item.key }))) del.mutate(undefined); }}>{tx("Delete")}</Menu.Item>
           )}
         </Menu.Dropdown>
       </Menu>
       <ItemFormModal opened={editing} onClose={() => setEditing(false)} item={item} />
+      {labeling && <PrintLabelsDialog opened onClose={() => setLabeling(false)} source={{ keys: [item.key] }} scopeText={tx("Label for {key}", { key: item.key })} />}
       {pending && (
         <ActionPrompt opened onClose={() => setPending(null)} title={tm(pending.label)} signature={pending.signature}
           commentRequired={pending.comment_required} meaning={`${tm(pending.label)}: ${item.key} ${item.version} → ${tm(pending.to_label)}`}

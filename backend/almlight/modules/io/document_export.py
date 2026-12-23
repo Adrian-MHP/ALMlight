@@ -15,6 +15,8 @@ from almlight import PRODUCT, __version__
 from almlight.core import i18n
 from almlight.modules.io.document_snapshot import DocNode, DocSnapshot
 from almlight.modules.io.rich_render import DocxWriter, pdf_flowables
+from almlight.modules.projects import marking as marking_mod
+from almlight.modules.projects.marking import Stamp
 
 # ============================== Word ==========================================================
 
@@ -29,19 +31,23 @@ def _meta_rows(snap: DocSnapshot, with_product: bool = False) -> list[tuple[str,
             (lab("Generated"), generated)]
 
 
-def template_values(snap: DocSnapshot, author: str | None = None) -> dict[str, str]:
+def template_values(snap: DocSnapshot, author: str | None = None, marking: Stamp | None = None) -> dict[str, str]:
     root = snap.root
     variant = snap.variant or {}
     return {"title": root.title, "key": root.key, "version": root.version, "state": root.state or "–",
             "project": snap.project_key, "project_name": snap.project_name, "source": snap.source,
             "variant": f"{variant['key']} {variant['title']}" if variant else i18n.t(snap.locale, "all variants"),
-            "date": snap.generated_at.strftime("%Y-%m-%d"), "author": author or "", "product": PRODUCT}
+            "date": snap.generated_at.strftime("%Y-%m-%d"), "author": author or "", "product": PRODUCT,
+            "marking": marking.text if marking else ""}
 
 
 def render_docx(snap: DocSnapshot, *, include_fields: bool = True, include_links: bool = True,
-                roundtrip: str | None = None, template: bytes | None = None, author: str | None = None) -> bytes:
+                roundtrip: str | None = None, template: bytes | None = None, author: str | None = None,
+                marking: Stamp | None = None) -> bytes:
     """Word export. ``roundtrip`` = ``edit`` or ``comments`` prepares the file for the Word round trip;
-    ``template`` is a customer Word template (see ``word_template``) that replaces the standard layout."""
+    ``template`` is a customer Word template (see ``word_template``) that replaces the standard layout. ``marking``
+    is the information classification the file carries: the template's ``{{marking}}`` placeholder gets its text, and
+    a template without the placeholder (and the standard layout) gets it in every header and footer."""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -55,7 +61,8 @@ def render_docx(snap: DocSnapshot, *, include_fields: bool = True, include_links
 
         doc = word_template.open_template(template)
         word_template.ensure_styles(doc)
-        word_template.fill(doc, template_values(snap, author))
+        placed = word_template.uses(doc, "marking")
+        word_template.fill(doc, template_values(snap, author, marking))
         toc = word_template.marker(doc, "toc")
         if toc is not None:
             word_template.toc_field(toc)
@@ -98,6 +105,12 @@ def render_docx(snap: DocSnapshot, *, include_fields: bool = True, include_links
         run.append(t)
         fld.append(run)
         p._p.append(fld)
+    if marking is not None and (template is None or not placed):
+        from almlight.modules.io import word_template
+
+        word_template.add_marking(doc, marking.text, marking.hex)
+    if marking is not None:
+        doc.core_properties.category = marking.text
     settings = doc.settings.element
     upd = OxmlElement("w:updateFields")
     upd.set(qn("w:val"), "true")
@@ -285,7 +298,8 @@ def _register_fonts() -> None:
             return
 
 
-def render_pdf(snap: DocSnapshot, *, include_fields: bool = True, include_links: bool = True) -> bytes:
+def render_pdf(snap: DocSnapshot, *, include_fields: bool = True, include_links: bool = True,
+               marking: Stamp | None = None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -332,6 +346,7 @@ def render_pdf(snap: DocSnapshot, *, include_fields: bool = True, include_links:
         canvas.drawRightString(192 * mm, 10 * mm, f"{snap.project_key} · {snap.source} · "
                                + i18n.t(snap.locale, "page {n}", n=doc_.page))
         canvas.restoreState()
+        marking_mod.draw_page_bands(canvas, marking, f["bold"], 210 * mm, 297 * mm)
 
     story: list[Any] = [Paragraph(escape(root.title), s["title"])]
     meta_rows = _meta_rows(snap, with_product=True)

@@ -9,18 +9,31 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
 from almlight.core.config import get_settings
-from almlight.core.errors import ValidationFailed
+from almlight.core.errors import NotFound, ValidationFailed
 
 CHUNK = 1024 * 1024
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def valid_sha256(value: object) -> bool:
+    """True for a lower-case hex SHA-256: the only thing that may ever become part of a store path."""
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+
 def blob_path(sha256: str) -> Path:
+    """The path of a stored file. Anything that is not a lower-case hex SHA-256 (``/etc/passwd``, ``../..``) is a 404:
+    the value can come from stored metadata, which an imported archive may have written."""
+    if not valid_sha256(sha256):
+        raise NotFound("File not found")
     return get_settings().files_dir / sha256[:2] / sha256[2:4] / sha256
 
 
@@ -55,4 +68,4 @@ def store(stream: BinaryIO) -> tuple[str, int]:
 
 
 def exists(sha256: str) -> bool:
-    return blob_path(sha256).exists()
+    return valid_sha256(sha256) and blob_path(sha256).exists()

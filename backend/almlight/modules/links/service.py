@@ -34,11 +34,23 @@ def _link_type(project: Project, type_key: str) -> LinkTypeDef:
     return lt
 
 
+def link_type_of(project: Project, type_key: str) -> LinkTypeDef:
+    """The link type ``type_key`` of the project's model; unknown -> 422."""
+    return _link_type(project, type_key)
+
+
 def get_link(db: Session, project: Project, link_id: uuid.UUID) -> Link:
     link = db.get(Link, link_id)
     if link is None or link.deleted_at is not None or link.project_id != project.id:
         raise NotFound("Link not found")
     return link
+
+
+def _ensure_own(project: Project, link: Link) -> None:
+    """A link belongs to the project of its source. Changing or removing one from another project's request would
+    reach into that project: refused like an unknown link, so nothing tells that it exists."""
+    if link.project_id != project.id:
+        raise NotFound("Link not found")
 
 
 def _ensure_source_editable(project: Project, lt: LinkTypeDef, source: Item) -> None:
@@ -166,6 +178,7 @@ def update_link(
     Links are versioned like items: the current row is closed (``deleted_at``) and a new row carries the new
     values, so the structure of a document can be reconstructed for any point in time.
     """
+    _ensure_own(project, link)
     lt = _link_type(project, link.type_key)
     source = db.get(Item, link.source_id)
     assert source is not None
@@ -224,6 +237,7 @@ def _ensure_may_change_suspect(db: Session, project: Project, actor: User | None
 
 
 def delete_link(db: Session, project: Project, actor: User | None, link: Link) -> None:
+    _ensure_own(project, link)
     lt = _link_type(project, link.type_key)
     source = db.get(Item, link.source_id)
     target = db.get(Item, link.target_id)

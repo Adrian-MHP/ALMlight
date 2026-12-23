@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from almlight.core.db import get_db, session_factory
 from almlight.core.deps import current_user
 from almlight.core.schemas import Ok
-from almlight.modules.assistant import llm, service
+from almlight.modules.assistant import gate, policy, service
 from almlight.modules.assistant.tools import Context, offered
 from almlight.modules.identity.models import User
 from almlight.modules.projects.access import get_project, has_role
@@ -40,9 +40,11 @@ class ConfirmIn(BaseModel):
 def overview(project_key: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     may_write = has_role(db, project, user, "contributor")
-    return {"enabled": llm.enabled(), "model": llm.model_name() if llm.enabled() else None,
+    allowed = policy.allowed(project)  # a project that allows local models only is not offered the others
+    return {"enabled": bool(allowed), "model": allowed[0].label if allowed else None,
+            "local_only": policy.local_only(project),
             "models": [{"id": m.id, "label": m.label, "provider": m.provider, "local": m.local, "note": m.note}
-                       for m in llm.models()],
+                       for m in allowed],
             "can_change": may_write,
             "tools": [{"name": t.name, "writes": t.writes} for t in offered(Context(db, project, user))],
             "threads": service.threads(db, project, user)}
@@ -69,7 +71,8 @@ def ask(project_key: str, thread_id: uuid.UUID, body: AskIn, user: User = Depend
         db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     thread = service._thread(db, project, user, thread_id)
-    result = service.ask(db, project, user, thread, body.text)
+    with gate.slot(user.id):  # at most a few model calls at the same time (429 otherwise)
+        result = service.ask(db, project, user, thread, body.text)
     db.commit()
     return result
 
@@ -79,7 +82,8 @@ def confirm(project_key: str, thread_id: uuid.UUID, body: ConfirmIn, user: User 
             db: Session = Depends(get_db)) -> dict[str, Any]:
     project = get_project(db, project_key, user)
     thread = service._thread(db, project, user, thread_id)
-    result = service.confirm(db, project, user, thread, body.approve)
+    with gate.slot(user.id):
+        result = service.confirm(db, project, user, thread, body.approve)
     db.commit()
     return result
 
@@ -100,14 +104,15 @@ def _events(project_key: str, thread_id: uuid.UUID, user_id: uuid.UUID, work: st
 
     with session_factory()() as db:
         try:
-            user = db.get(UserModel, user_id)
-            project = get_project(db, project_key, user)
-            thread = service._thread(db, project, user, thread_id)
-            steps = (service.ask_stream(db, project, user, thread, text) if work == "ask"
-                     else service.confirm_stream(db, project, user, thread, approve))
-            for event in steps:
-                yield line(event)
-            db.commit()
+            with gate.slot(user_id):  # the slot is held while the model works, not while the browser reads the end
+                user = db.get(UserModel, user_id)
+                project = get_project(db, project_key, user)
+                thread = service._thread(db, project, user, thread_id)
+                steps = (service.ask_stream(db, project, user, thread, text) if work == "ask"
+                         else service.confirm_stream(db, project, user, thread, approve))
+                for event in steps:
+                    yield line(event)
+                db.commit()
             yield line({"type": "done", **service.state(db, thread)})
         except DomainError as exc:
             db.rollback()
@@ -128,6 +133,8 @@ def ask_streaming(project_key: str, thread_id: uuid.UUID, body: AskIn, user: Use
                   db: Session = Depends(get_db)) -> StreamingResponse:
     project = get_project(db, project_key, user)  # refuse early, before the stream starts
     service._thread(db, project, user, thread_id)
+    gate.check(user.id)  # 429 as a status, not as an event inside a stream that already started
+    db.rollback()  # the stream opens its own session; this one must not keep a connection while it runs
     return _stream(_events(project_key, thread_id, user.id, "ask", text=body.text))
 
 
@@ -137,6 +144,8 @@ def confirm_streaming(project_key: str, thread_id: uuid.UUID, body: ConfirmIn, u
                       db: Session = Depends(get_db)) -> StreamingResponse:
     project = get_project(db, project_key, user)
     service._thread(db, project, user, thread_id)
+    gate.check(user.id)
+    db.rollback()
     return _stream(_events(project_key, thread_id, user.id, "confirm", approve=body.approve))
 
 

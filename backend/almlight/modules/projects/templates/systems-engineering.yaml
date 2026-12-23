@@ -14,7 +14,7 @@ label: Systems Engineering (generic)
 description: >
   Requirements from stakeholder to module level, RFLP architecture, verification,
   closed-loop change management, variants and maturity tracking.
-version: 7
+version: 8
 revision_scheme: letters
 category: general
 
@@ -143,7 +143,41 @@ item_types:
         help: Decision per element — develop new, modify, reuse unchanged, standard part or buy.
       - {key: part_number, label: Part number, type: string}
       - {key: supplier, label: Supplier, type: string}
+      - {key: mass_g, label: "Mass [g]", type: number, min: 0,
+         help: "Mass of one piece. Summed over the structure in the BOM; on an assembly it is the measured mass, compared with the sum of its parts."}
+      - {key: unit_cost, label: "Unit cost [€]", type: number, min: 0, help: "Cost of one piece, summed over the structure in the BOM"}
       - {key: estimate, label: Estimate, type: number, min: 0, help: "Effort in hours or story points, as agreed in the project"}
+
+  - key: manufacturing_assembly
+    label: Manufacturing assembly
+    prefix: MA
+    category: architecture
+    workflow: element
+    description: >
+      A node of the manufacturing structure of a product - the structure root, a station or a line section. It is
+      built from the same system elements as the engineering structure (a line points at the element, nothing is
+      copied) and is compared with it by the accountability check.
+    fields:
+      - key: level
+        label: Level
+        type: enum
+        options: [{key: product, label: Product structure}, {key: station, label: Station}]
+        default: station
+      - {key: plant, label: Plant / line, type: string}
+
+  - key: operation
+    label: Operation
+    prefix: OP
+    category: architecture
+    workflow: element
+    description: >
+      A step of the routing of an assembly - what is done where, with the setup and run time. An assembly points at
+      its operations; the ERP handover writes them as the routing file.
+    fields:
+      - {key: sequence, label: Operation number, type: integer, min: 0, help: "Order of the operations of one assembly (10, 20, 30 ...)"}
+      - {key: work_center, label: Work center, type: string}
+      - {key: setup_time, label: "Setup time [min]", type: number, min: 0}
+      - {key: run_time, label: "Run time per piece [min]", type: number, min: 0}
 
   - key: interface
     label: Interface
@@ -410,6 +444,34 @@ link_types:
       - {key: find_number, label: Find number, type: string}
       - {key: effective_from, label: Effective from, type: date}
       - {key: effective_to, label: Effective until, type: date}
+
+  - key: assembled_from
+    label: assembled from
+    reverse_label: used in assembly of
+    description: >
+      Manufacturing structure - what a manufacturing assembly is built from, with the quantity consumed. A line of
+      this structure is metadata of the manufacturing view: it may be added to a released element.
+    structural: true
+    acyclic: true
+    editable_on_frozen_source: true
+    sources: [manufacturing_assembly, system_element]
+    targets: [manufacturing_assembly, system_element]
+    attributes:
+      - {key: quantity, label: Quantity, type: number, min: 0}
+      - {key: unit, label: Unit, type: enum, options: [pcs, set, m, kg, l]}
+      - {key: find_number, label: Find number, type: string}
+      - {key: effective_from, label: Effective from, type: date}
+      - {key: effective_to, label: Effective until, type: date}
+
+  - key: has_operation
+    label: has operation
+    reverse_label: operation of
+    description: >
+      The routing of an assembly - the operations needed to make it. Routing is metadata of the manufacturing view: an
+      operation may be added to a released assembly.
+    editable_on_frozen_source: true
+    sources: [manufacturing_assembly, system_element]
+    targets: [operation]
 
   - key: derives_from
     label: derives from
@@ -735,10 +797,108 @@ workflows:
       - {key: reopen, label: Reopen, from: [done, cancelled], to: open, comment_required: true}
       - {key: cancel, label: Cancel, from: [open, in_progress], to: cancelled, min_role: manager, comment_required: true}
 
+# Engineering knowledge as data (docs/24-derivation-rules.md): what a kind of component typically realises and
+# implies. "Derive" on the Structure page (or in the item list) shows exactly what these rules propose for the
+# chosen structure; a person applies it, and a re-run updates only what nobody changed. Tailor or add rules per
+# project; a rule that names an unknown type, field or link is refused when the model is saved.
+derivation_rules:
+  - key: electronics_module
+    label: Electronics module → signal-processing function and an environmental requirement
+    description: "A hardware module realises the function of processing electrical signals and implies a requirement on its temperature range."
+    scope_types: [system_element]
+    when: "field.discipline:hardware field.level:module"
+    propose:
+      - {id: fn, type: function, identity: "fn:process_signals", title: "Process electrical signals",
+         match: {field: title}}
+      - {link: realizes, from: source, to: fn}
+      - {id: req, type: element_requirement, identity: "req:temperature:{key}",
+         title: "{title} ({field.part_number}) shall operate over the specified temperature range",
+         fields: {discipline: hardware, priority: should, verification_method: test}}
+      - {link: satisfies, from: source, to: req}
+
+  - key: mechanical_component
+    label: Mechanical component → protection function and an environmental requirement
+    description: "A mechanical component realises the function of protecting the enclosed parts and implies a requirement on the environmental conditions it must withstand."
+    scope_types: [system_element]
+    when: "field.discipline:mechanical field.level:component"
+    propose:
+      - {id: fn, type: function, identity: "fn:protect_parts", title: "Protect the enclosed parts",
+         match: {field: title}}
+      - {link: realizes, from: source, to: fn}
+      - {id: req, type: element_requirement, identity: "req:environment:{key}",
+         title: "{title} ({field.part_number}) shall withstand the specified environmental conditions",
+         fields: {discipline: mechanical, priority: should, verification_method: test}}
+      - {link: satisfies, from: source, to: req}
+
+  - key: requirement_test
+    label: Requirement verified by test → test case skeleton
+    description: "Every requirement whose verification method is test gets a test case with two steps to be completed. Run it from the item list on a selection of requirements."
+    scope_types: [system_requirement, element_requirement]
+    when: "field.verification_method:test"
+    propose:
+      - id: tc
+        type: test_case
+        identity: "tc:{key}"
+        title: "Verify: {title}"
+        fields:
+          test_level: system
+          method: manual
+          test_steps:
+            - {step: "Prepare the item under test as required for {key}", expected: "The item is ready for the check"}
+            - {step: "Carry out the check for: {title}", expected: "{key} is met"}
+      - {link: verifies, from: tc, to: source}
+
+# What a language model may be asked to write (docs/24, §24.8). The template fixes WHICH items and links are proposed;
+# the model only fills the slots named in from_model, from the fields listed in context. Nothing is written without
+# a person applying the preview; "semantics.local_models_only: true" restricts it to local models. Absent = off.
+derivation_model:
+  label: Suggest a function and a requirement from an element's description
+  description: "For system elements no rule covers, a language model writes the text of a function and of a requirement; everything else (types, links, priority) is fixed here."
+  scope_types: [system_element]
+  context: [level, discipline, reuse_strategy, description]
+  instructions: "The items are parts of an everyday product. Write short, neutral engineering statements: a function says what the element does; a requirement says what it shall do or withstand."
+  propose:
+    - {id: fn, type: function, identity: "model:fn:{key}", from_model: [title, description]}
+    - {link: realizes, from: source, to: fn}
+    - {id: req, type: element_requirement, identity: "model:req:{key}", from_model: [title, rationale],
+       fields: {priority: should}}
+    - {link: satisfies, from: source, to: req}
+
+# Levels of information classification, lowest first (docs/04, docs/07, ADR-0049). A manager sets the project's default
+# marking in the settings; a model that also wants a marking per item adds an enum field whose options are these keys
+# and binds it with `semantics.marking_field`. Nothing is stamped while no marking is set. Labelling, not access control.
+markings:
+  - {key: public, label: Public, color: green}
+  - {key: internal, label: Internal, color: blue}
+  - {key: confidential, label: Confidential, color: orange}
+  - {key: strictly_confidential, label: Strictly confidential, color: red, text: "Strictly confidential - do not pass on"}
+
+# The BOM shows these item fields as columns and sums the numeric ones over the structure (docs/12, docs/07).
+semantics:
+  bom_columns: [part_number, supplier, mass_g, unit_cost]
+  bom_rollup_fields: [mass_g, unit_cost]
+  # Several structures over the same items (docs/12): the engineering structure and the manufacturing structure, each
+  # with its own link type. The first view is the default. "Derive structure" creates a manufacturing structure over
+  # the engineering one; the structure compare is the accountability check between the two.
+  bom_views:
+    - {key: engineering, label: Engineering, links: [contains]}
+    - {key: manufacturing, label: Manufacturing, links: [assembled_from]}
+  # The routing the ERP handover writes (docs/17): operations an assembly points at.
+  operation_type: operation
+  operation_link: has_operation
+
 # Labels of this information model in other languages (English labels are the keys). Tailor them like the
 # rest of the model; the user interface falls back to English for anything not listed.
 translations:
   de:
+    "Electronics module → signal-processing function and an environmental requirement": "Elektronikmodul → Signalverarbeitungsfunktion und Umgebungsanforderung"
+    "A hardware module realises the function of processing electrical signals and implies a requirement on its temperature range.": "Ein Hardwaremodul realisiert die Funktion „Elektrische Signale verarbeiten“ und bedingt eine Anforderung an seinen Temperaturbereich."
+    "Mechanical component → protection function and an environmental requirement": "Mechanisches Bauteil → Schutzfunktion und Umgebungsanforderung"
+    "A mechanical component realises the function of protecting the enclosed parts and implies a requirement on the environmental conditions it must withstand.": "Ein mechanisches Bauteil realisiert die Funktion „Innenliegende Teile schützen“ und bedingt eine Anforderung an die Umgebungsbedingungen, denen es standhalten muss."
+    "Requirement verified by test → test case skeleton": "Anforderung mit Prüfmethode Test → Testfall-Gerüst"
+    "Every requirement whose verification method is test gets a test case with two steps to be completed. Run it from the item list on a selection of requirements.": "Jede Anforderung mit der Verifikationsmethode Test erhält einen Testfall mit zwei auszuarbeitenden Schritten. Starten Sie die Ableitung in der Objektliste für eine Auswahl von Anforderungen."
+    "Suggest a function and a requirement from an element's description": "Funktion und Anforderung aus der Beschreibung eines Elements vorschlagen"
+    "For system elements no rule covers, a language model writes the text of a function and of a requirement; everything else (types, links, priority) is fixed here.": "Für Systemelemente, die keine Regel abdeckt, schreibt ein Sprachmodell den Text einer Funktion und einer Anforderung; alles andere (Typen, Verknüpfungen, Priorität) ist hier festgelegt."
     "Hazard": "Gefährdung"
     "Key of the specification whose test cases are selected": "Schlüssel der Spezifikation, deren Testfälle ausgewählt werden"
     "Key/value pairs of this run, e.g. OS = Linux": "Schlüssel/Wert-Paare dieses Laufs, z. B. OS = Linux"
@@ -944,7 +1104,31 @@ translations:
     "Or": "Oder"
     "Ordered hierarchy — document outline, system decomposition (with quantity) and feature tree.": "Geordnete Hierarchie — Dokumentgliederung, Systemzerlegung (mit Menge) und Merkmalbaum."
     "Other": "Sonstige"
+    "Manufacturing assembly": "Fertigungsbaugruppe"
+    "A node of the manufacturing structure of a product - the structure root, a station or a line section. It is built from the same system elements as the engineering structure (a line points at the element, nothing is copied) and is compared with it by the accountability check.": "Ein Knoten der Fertigungsstruktur eines Produkts - die Strukturwurzel, eine Station oder ein Linienabschnitt. Sie ist aus denselben Systemelementen aufgebaut wie die Entwicklungsstruktur (eine Zeile verweist auf das Element, nichts wird kopiert) und wird mit ihr durch die Vollständigkeitsprüfung verglichen."
+    "Product structure": "Produktstruktur"
+    "Station": "Station"
+    "Operation": "Arbeitsgang"
+    "A step of the routing of an assembly - what is done where, with the setup and run time. An assembly points at its operations; the ERP handover writes them as the routing file.": "Ein Schritt im Arbeitsplan einer Baugruppe - was wo gemacht wird, mit Rüst- und Laufzeit. Eine Baugruppe verweist auf ihre Arbeitsgänge; die ERP-Übergabe schreibt sie als Arbeitsplan-Datei."
+    "Operation number": "Arbeitsgangnummer"
+    "Order of the operations of one assembly (10, 20, 30 ...)": "Reihenfolge der Arbeitsgänge einer Baugruppe (10, 20, 30 ...)"
+    "Work center": "Arbeitsplatz"
+    "Setup time [min]": "Rüstzeit [min]"
+    "Run time per piece [min]": "Laufzeit je Stück [min]"
+    "has operation": "hat Arbeitsgang"
+    "operation of": "Arbeitsgang von"
+    "The routing of an assembly - the operations needed to make it. Routing is metadata of the manufacturing view: an operation may be added to a released assembly.": "Der Arbeitsplan einer Baugruppe - die Arbeitsgänge, die zu ihrer Fertigung nötig sind. Der Arbeitsplan gehört zur Fertigungssicht: Ein Arbeitsgang darf auch zu einer freigegebenen Baugruppe hinzugefügt werden."
+    "Plant / line": "Werk / Linie"
+    "assembled from": "gefertigt aus"
+    "used in assembly of": "verbaut in Fertigung von"
+    "Manufacturing structure - what a manufacturing assembly is built from, with the quantity consumed. A line of this structure is metadata of the manufacturing view: it may be added to a released element.": "Fertigungsstruktur - woraus eine Fertigungsbaugruppe besteht, mit der verbrauchten Menge. Eine Zeile dieser Struktur gehört zur Fertigungssicht: Sie darf auch zu einem freigegebenen Element hinzugefügt werden."
+    "Engineering": "Entwicklung"
+    "Manufacturing": "Fertigung"
     "Part number": "Teilenummer"
+    "Mass [g]": "Masse [g]"
+    "Unit cost [€]": "Stückkosten [€]"
+    "Mass of one piece. Summed over the structure in the BOM; on an assembly it is the measured mass, compared with the sum of its parts.": "Masse eines Stücks. Wird in der Stückliste über die Struktur summiert; bei einer Baugruppe ist es die gemessene Masse, die mit der Summe ihrer Teile verglichen wird."
+    "Cost of one piece, summed over the structure in the BOM": "Kosten eines Stücks, in der Stückliste über die Struktur summiert"
     "Pcs": "Stk."
     "Performance": "Leistung"
     "Perspective": "Perspektive"
@@ -1088,3 +1272,8 @@ translations:
     "template of": "Vorlage von"
     "verified by": "verifiziert durch"
     "verifies": "verifiziert"
+    "Public": "Öffentlich"
+    "Internal": "Intern"
+    "Confidential": "Vertraulich"
+    "Strictly confidential": "Streng vertraulich"
+    "Strictly confidential - do not pass on": "Streng vertraulich - nicht weitergeben"

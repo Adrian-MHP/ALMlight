@@ -14,6 +14,7 @@ from almlight.core.deps import current_user, ui_locale
 from almlight.core.errors import ValidationFailed
 from almlight.modules.identity.models import User
 from almlight.modules.items import service as items_svc
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.verification import export, metrics, selection, service, templates
 from almlight.modules.verification.schemas import FromTemplateIn, Key, PreviewIn, RemoveRecordsIn, SelectionIn
@@ -53,11 +54,6 @@ class DefectIn(BaseModel):
 
 def _records(db: Session, project, run) -> list[dict[str, Any]]:
     return service.records_view(db, project, run)
-
-
-def _download(content: bytes, filename: str, media_type: str) -> Response:
-    return Response(content, media_type=media_type,
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/test-runs", summary="Test runs with their progress")
@@ -195,41 +191,48 @@ def import_junit(project_key: str, file: UploadFile = File(...), title: str | No
             "ambiguous": result["ambiguous"], "unmatched_total": result["unmatched_total"]}
 
 
-def _export(db: Session, project_key: str, run_key: str, user: User, steps: bool):
+def _export(db: Session, project_key: str, run_key: str, user: User, steps: bool, locale: str | None = None):
+    """The project, the run, the export model and the information classification the file carries."""
     project = get_project(db, project_key, user)
     run = service.require_run(db, project, run_key)
-    return run, export.run_export_model(db, project, run, steps=steps, viewer=user)
+    model = export.run_export_model(db, project, run, steps=steps, viewer=user)
+    return project, run, model, export.marking_stamp(db, project, model, locale)
 
 
 @router.get("/test-runs/{run_key}/export.xlsx", summary="Export a test run as an Excel workbook")
 def export_xlsx(project_key: str, run_key: str, steps: bool = True, user: User = Depends(current_user),
                 db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
-    run, model = _export(db, project_key, run_key, user, steps)
-    return _download(export.export_xlsx(model, locale), f"{run.key}-results.xlsx", XLSX)
+    project, run, model, stamp = _export(db, project_key, run_key, user, steps, locale)
+    return marking.deliver(db, project, user, export.export_xlsx(model, locale, stamp), f"{run.key}-results.xlsx",
+                           XLSX, kind="test-run.xlsx", stamp=stamp, count=len(model["records"]))
 
 
 @router.get("/test-runs/{run_key}/export.csv", summary="Export the records of a test run as CSV")
 def export_csv(project_key: str, run_key: str, user: User = Depends(current_user),
-               db: Session = Depends(get_db)) -> Response:
-    run, model = _export(db, project_key, run_key, user, False)
-    return _download(export.export_csv(model), f"{run.key}-results.csv", "text/csv; charset=utf-8")
+               db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
+    project, run, model, stamp = _export(db, project_key, run_key, user, False, locale)
+    return marking.deliver(db, project, user, export.export_csv(model), f"{run.key}-results.csv",
+                           "text/csv; charset=utf-8", kind="test-run.csv", stamp=stamp, count=len(model["records"]))
 
 
 @router.get("/test-runs/{run_key}/export.json", summary="Export a test run as JSON (ariadne-test-run/1)")
 def export_json(project_key: str, run_key: str, steps: bool = True, user: User = Depends(current_user),
-                db: Session = Depends(get_db)) -> Response:
-    run, model = _export(db, project_key, run_key, user, steps)
-    return _download(export.export_json(model), f"{run.key}-results.json", "application/json")
+                db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
+    project, run, model, stamp = _export(db, project_key, run_key, user, steps, locale)
+    return marking.deliver(db, project, user, export.export_json(model, stamp), f"{run.key}-results.json",
+                           "application/json", kind="test-run.json", stamp=stamp, count=len(model["records"]))
 
 
 @router.get("/test-runs/{run_key}/export-junit", summary="Export a test run as JUnit XML")
 def export_junit(project_key: str, run_key: str, user: User = Depends(current_user),
-                 db: Session = Depends(get_db)) -> Response:
+                 db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     run = service.require_run(db, project, run_key)
-    content = service.export_junit(db, project, run)
-    return Response(content, media_type="application/xml",
-                    headers={"Content-Disposition": f'attachment; filename="{run.key}-junit.xml"'})
+    cases = [tc.id for _, tc in service.records_of(db, run)] + [run.id]
+    stamp = marking.effective(db, project, ids=cases, locale=locale)
+    content = service.export_junit(db, project, run, stamp)
+    return marking.deliver(db, project, user, content, f"{run.key}-junit.xml", "application/xml", kind="test-run.junit",
+                           stamp=stamp, count=len(cases) - 1)
 
 
 @router.get("/items/{item_key}/verification")

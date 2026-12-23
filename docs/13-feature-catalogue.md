@@ -1,6 +1,6 @@
 # 13 Feature catalogue — Ariadne compared with an enterprise engineering backbone
 
-This catalogue lists what Ariadne 0.13 delivers, grouped by the capability areas customers know from the enterprise
+This catalogue lists what Ariadne 0.15 delivers, grouped by the capability areas customers know from the enterprise
 suites: **Polarion ALM** for requirements, tests, documents and process, and **Teamcenter** for product structure,
 change and data management. The reference column describes the capability as users of those suites expect it; it is
 an orientation based on publicly documented functionality, not a feature-by-feature statement about a specific
@@ -10,7 +10,7 @@ release of those products.
 
 ## 13.1 Summary
 
-| Capability area | Reference | Ariadne 0.13 |
+| Capability area | Reference | Ariadne 0.15 |
 |---|---|---|
 | Requirements & live documents | Polarion | ● |
 | Traceability & impact analysis | Polarion | ● |
@@ -24,15 +24,16 @@ release of those products.
 | Queries, bulk edit | Polarion query builder, bulk edit | ● query builder with OR/AND groups, query language, configurable table, bulk edit with preview |
 | Change management (closed loop) | Teamcenter / Polarion | ● (change-order effectivity ○) |
 | Item/revision model & maturity | Teamcenter | ● |
-| Product structure & BOM | Teamcenter | ● for the engineering BOM (MBOM/BOP —) |
+| Product structure & BOM | Teamcenter | ● engineering and manufacturing structure as views (bill of process —) |
 | Variants & configuration | Teamcenter / pure::variants-style | ● |
 | Function orientation (evidence reuse, functional chains, shelf) | Teamcenter / PLM add-ons for configured products | ● read-only views, bound through the model ([21](21-function-orientation.md)) |
+| Derivation rules (proposals from engineering knowledge in the model) | Knowledgeware, rule-based object creation, derive-from-document | ● preview, apply by a person, provenance, safe re-runs ([24](24-derivation-rules.md)) |
 | Reusable solution library for tailored deployments | — | ◐ process templates, demo datasets and a derivation playbook ([22](22-solution-library.md)) |
 | Document & file management (vault) | Teamcenter | ● (CAD integrations —, 3D viewer ○) |
 | Collaboration & notifications | Polarion / Active Workspace | ● |
 | Reporting & dashboards | Polarion LiveReports / Teamcenter reporting | ● |
 | Search & saved queries | both | ● query language, saved views with columns |
-| Integration & identity | both | ● REST, webhooks, ReqIF, OIDC, Git, Enterprise Architect, medini analyze, SysML v2 (OSLC, Jira ○) |
+| Integration & identity | both | ● REST, webhooks, ReqIF, OIDC, Git, Enterprise Architect, medini analyze, SysML v2, ERP handover as files (OSLC, Jira ○) |
 | Code / version control | Polarion Git integration | ● linked revisions, repository browser, branches per item |
 | Localisation | both | ● English and German (interface, model labels, server messages, e-mails, exports) |
 | Scale-out & multi-site | Teamcenter | — single site, one app process |
@@ -72,6 +73,7 @@ release of those products.
 | Approvals by role, four-eyes principle | Polarion approvals / Teamcenter workflow signoff | ● | N approvers, rejection path, inbox |
 | Electronic signatures (password re-entry, meaning) | 21 CFR Part 11 style | ● | |
 | Tamper-evident audit trail | both | ● | Hash chain with verification |
+| Information classification (marking) | ISO/IEC 27001 Annex A 5.13 labelling, Polarion/Teamcenter document markings | ● | Levels as model data; a project default and an optional item marking; banner and badge in the UI, stamp on every export (header, file name, page header and footer, manifest), giving it out audited as `export.marked`. Labelling only, no access control; see 4.18, 9.18, ADR-0049 |
 | Role-based access | both | ● | Viewer, contributor, reviewer, manager, admin; no per-field ACLs (◐) |
 | Safety & security templates (ISO 26262 with SOTIF, ISO/SAE 21434, IEC 62443, IEC 61508, combined automotive) | standard-specific solution templates | ● | Five templates in their own picker category, orientation not compliance, no standard text, German labels ([23](23-safety-security-library.md)) |
 | Process templates for other standards (ASPICE, IEC 62304) | Polarion solution templates | ◐ | Systems-engineering template; further standard templates are YAML work per customer |
@@ -149,11 +151,18 @@ release of those products.
 | Date effectivity on BOM lines | Teamcenter | ● | "Effective on" view |
 | Where-used (also across projects) | Teamcenter | ● | With quantities per parent |
 | BOM export | Teamcenter | ● | Excel/CSV with paths and totals |
+| Structure import from a spreadsheet: levels, line quantity / unit / find number | Teamcenter Structure Manager and Active Workspace Excel import, 3DEXPERIENCE structure import | ● | `level` or `parent` column, `line.*` columns validated against the link type, `#local` keys (repeated = one item, two parents), references to existing items and to other projects (`PROJ:KEY`, reference-only, no existence leak); dry run, all-or-nothing, row numbers; the BOM export re-imports unchanged; a moved line keeps its attributes. No import of alternates / substitutes or serial effectivity |
+| Mass / cost / power roll-up over the structure, measured-vs-sum on assemblies, BOM columns from the model | Teamcenter mass and property roll-up in Structure Manager, cost roll-up in product cost management; 3DEXPERIENCE weight and balance, EBOM attribute roll-up | ● | `semantics.bom_rollup_fields` (number / integer fields) and `bom_columns`; part = own × quantity, assembly = sum of its lines with its own value shown as measured and the delta; missing values flagged `incomplete`, never zero; effectivity filters; a hidden cross-project line contributes nothing and is only counted; totals footer, Excel/CSV columns and a totals sheet. No unit conversion (the unit lives in the field label), no write-back of the total into a field |
+| Printable item labels with a QR code that opens the item (sheets and label rolls, extra field lines, from a selection, a query or a structure) | Label and barcode printing for physical parts in PLM service and manufacturing modules and in laboratory systems | ● | PDF, `POST /projects/{key}/labels.pdf`; QR holds the item address when the public URL is set; see 12.13 |
+| Add a structure line with its quantity in one step (add-line row, "+" in the tree), several photos at once with a gallery and thumbnails | Active Workspace "add" with inline BOM-line editing and image views of datasets; 3DEXPERIENCE product-structure editor "insert new" | ● | `parent_attributes` on item creation (item and line atomic); `files` on the attachment upload (one iteration, one audit entry, all or nothing, at most 20); cached metadata-free thumbnails, originals untouched; see 12.14 |
 | Variants: feature model, constraints, 150 % → 100 % | Teamcenter variants / product configurator | ● | Applicability on items and links, configurator, variant documents |
 | Baselines (latest / released revision rule) | Teamcenter baselines | ● | Project, document or structure scope; compare |
 | Substitutes/alternates, serial/lot effectivity | Teamcenter | ○ | |
 | Classification library | Teamcenter Classification | ◐ | Item types and fields; no hierarchical class library |
-| Manufacturing BOM, bill of process | Teamcenter Manufacturing | — | Outside an engineering backbone for SMEs |
+| Several structures over the same items (engineering, manufacturing, service ...) as views; derive a structure by reference (copy / flat), move and import per view | Teamcenter BOM view types and "Generate / create MBOM", 3DEXPERIENCE EBOM → MBOM | ● | `semantics.bom_views`; every view its own structural link type; `?view=` on BOM, exports, where-used, tree, move, creation and import; derive with a dry run by default; see 12.7 and ADR-0046 |
+| Structure compare / manufacturing accountability check (EBOM ↔ MBOM): per matched item the total quantity on both sides, match by identity, field value, link or a shared target of a link, consumables excluded by a query | Teamcenter BOM compare and accountability check, 3DEXPERIENCE EBOM ↔ MBOM consistency | ● | `GET /projects/{k}/structure-compare` (+ `.csv` / `.xlsx`; `match=shared:<link>`); matched, quantity differs, only left / right, multiple; hidden cross-project lines counted and never matched |
+| Derive a structure through a link: each item replaced by the item it is linked to (a serial unit by its catalogue item), unmapped levels lifted, equal targets merged with summed quantities, ambiguity refused | Teamcenter generate-from-structure with item mapping, 3DEXPERIENCE EBOM → MBOM transfer with a mapping rule | ● | `derive-structure` with `map_through`; preview with `mapping`; targets in other projects counted, never named |
+| Manufacturing BOM, bill of process | Teamcenter Manufacturing | ◐ | The manufacturing **structure** is a view with the accountability check (rows above); the bill of process (operations, resources, work instructions) and MES stay out of an engineering backbone for SMEs |
 
 ### Function orientation
 
@@ -165,6 +174,15 @@ release of those products.
 | Who may confirm evidence links | Role rules per link | ● | `confirm_min_role` per link type |
 | Trimmed menu per customer | Role-specific menus | ◐ | `hidden_pages` of the information model; presentation only, not access control |
 | Assistant tools for both views | — | ● | `evidence_coverage`, `functional_chain`, offered only where the model binds them |
+
+### Derivation rules
+
+| Capability | Reference expectation | Ariadne | Notes |
+|---|---|---|---|
+| Proposals from a language model, local first | AI assistants in PLM suites, generative authoring | ◐ | Template block `derivation_model`: the template fixes items and links, the model fills text slots only; strict JSON answer, unusable answers skip their item; same preview, digest and apply as rules; `semantics.local_models_only` forbids cloud models for derivation and the assistant (cloud-proxied Ollama tags are never local; signed answers, a limit on concurrent model runs, no connection held while the model thinks; [24.7](24-derivation-rules.md#247-proposals-from-a-language-model), [19.4](19-ai-assistant.md)) |
+| Engineering knowledge as rules in the model | Knowledge templates, rule-based object creation | ● | Template block `derivation_rules`: per component class the functions it realises and the requirements it implies, per requirement kind a test skeleton; validated when the model is saved ([24](24-derivation-rules.md)) |
+| Exact proposals over a structure or a query | Derive-from-document, template instantiation | ● | Preview of create / update / reuse / unchanged / conflict / frozen with reasons and links; nothing is written until a person applies; single proposals can be left out |
+| Provenance and safe re-runs | — | ● | Rule, sources with versions and confirming person per derived item; a re-run updates what was derived and never what a person changed |
 
 ## 13.10 Document and file management
 
@@ -189,6 +207,8 @@ release of those products.
 | Full-text search | both | ● | |
 | Query builder with field chips (any field, links, dates, users) | Polarion query builder | ● | *is / is not*, Any/None, periods, link gaps |
 | Query language (copy, paste, edit) | Polarion Lucene queries | ● | `field:value`, `OR`/`AND` across fields with parentheses, `NOT` on clauses and groups, ranges, relative dates |
+| Conditions on the far end of a link (`link.verifies.in:{field.method:analysis}`), nested to depth 2 | Polarion linked-work-item conditions, Teamcenter Active Workspace related-object criteria | ● | Inside `OR` / `AND` / `NOT` (`NOT` includes items without a link); structured form `op: "match"` round-trips through saved views, boards and bulk edit; far ends in the same project only (another project's item never matches and is not revealed); unknown field or link type and depth 3 are refused by name |
+| Report widgets filter with the query language; KPI sum / average of a number field | Polarion report widgets over queries, Teamcenter reports with summed attributes | ● | `filter.ql` through the item list's engine and project scope (the KPI equals the list count); `metric: sum \| avg` over number / integer fields only; items without a value are reported as missing, never added as zero |
 | Configurable table: columns, sorting, preview | Polarion work item table | ● | Custom-field columns, saved with views |
 | Bulk edit with preview | Polarion bulk edit | ● | Fields, owner, status, plan, links, watch, delete |
 | Workflow viewer | Polarion workflow viewer | ● | Current state, path taken, possible transitions |
@@ -204,6 +224,7 @@ release of those products.
 | Enterprise Architect connector | Polarion connector for EA (partner products) | ● | Import .qea/XMI with mapping and GUID identity, export EA XMI, write-back into .qea |
 | medini analyze connector | medini–Polarion integration | ● | HARA and FMEA (Excel/CSV) both ways, safety requirements via ReqIF |
 | SysML v2 API connector | Cameo/SysML v2 integrations | ● | Requirements, parts, actions, interfaces with satisfy relations (tested with SysON); read-only |
+| ERP handover connector (files) | Teamcenter Gateway for SAP (material master, BOM, routing), 3DEXPERIENCE ERP integrations | ● | Released part masters, BOM of a chosen structure view and routing as CSV in a zip or an Excel workbook; column presets (generic, SAP-like) with per-column overrides; delta against a baseline; ERP material numbers come back as external references; export and numbers audited; see 17.6 |
 | CSV/Excel import/export, project archives | both | ● | Dry run, all-or-nothing |
 | Single sign-on | both | ● | OpenID Connect (Entra ID, Keycloak, Okta); LDAP/SAML via an IdP broker (◐) |
 | OSLC, Jira connectors | Polarion/Teamcenter connectors | ○ | Roadmap (the connector framework makes them parsers/clients only) |

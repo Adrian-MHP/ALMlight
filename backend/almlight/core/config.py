@@ -43,6 +43,8 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 100
     max_image_mb: int = 15
+    # Several files in one upload (bench capture): at most this much in total; each file stays below max_upload_mb.
+    max_batch_upload_mb: int = 200
 
     # Live co-editing: a session is saved as a new item version when its last editor leaves (after a short
     # grace period, so a page reload does not create a version) or after this many idle seconds.
@@ -67,7 +69,14 @@ class Settings(BaseSettings):
     # must not leave the machine. Empty models = offer everything the server has.
     ollama_url: str | None = None
     ollama_models: str = ""
+    # Whether the Ollama server is inside your own trust boundary (this machine or a server you operate). Set false when
+    # it is not: then no Ollama model counts as local and ``semantics.local_models_only`` refuses all of them.
+    ollama_local: bool = True
     assistant_default_model: str | None = None
+    # At most this many language-model calls (derivation proposals, assistant questions) run at the same time in the
+    # process, and at most ``model_calls_per_user`` of them per person; one more is refused with 429. 0 = no limit.
+    model_calls_max: int = 3
+    model_calls_per_user: int = 1
 
     assistant_max_steps: int = 6          # tool rounds per question
     # Reasoning models refuse tools unless this is "none"; empty = send nothing and learn it from the answer.

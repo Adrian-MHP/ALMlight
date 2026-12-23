@@ -48,6 +48,44 @@ branch they search the text of that branch). Mistakes are explained ("OR needs a
 The query is part of the URL (bookmarkable, shareable) and is what *Export*, saved views, boards and bulk edit use.
 In the API, a group is `{"or": [...]}` or `{"and": [...]}` with an optional `"not": true`, nested up to 8 levels.
 
+### Conditions on linked items
+
+`link.<type>.out` / `link.<type>.in` with a value tests only that a link exists (`:*`) or leads to a named item
+(`:SYS-4`). To ask about the **far end** of the link, put a query in braces:
+
+```
+type:system_requirement link.verifies.in:{field.method:analysis}            requirements verified by an analysis
+type:system_requirement NOT link.verifies.in:{state:ready}                  ... with no ready test, incl. those without any test
+type:system_requirement NOT link.derives_from.in:{state:approved link.verifies.in:{state:ready}}
+                                                                            ... with no approved derived requirement that has a ready test
+type:system_element link.satisfies.out:{link.verifies.in:{field.method:analysis}}
+```
+
+- The braces hold an ordinary query: `AND` (blank), `OR`, `NOT`, parentheses, ranges, free words, and further link
+  conditions. The far end must satisfy all of it (one linked item, not a mix of several).
+- `out` follows the links the item owns, `in` the links that point at it. Deleted links and deleted far ends never
+  match.
+- **`NOT` also holds for items that have no such link at all** (as for every negated condition): "requirements without
+  an approved test" includes the requirement nothing verifies. Write `link.verifies.in:*` beside it to exclude them.
+- **Nesting depth is at most 2** (a link condition inside a link condition); a third level is refused (422).
+- **The far end must be an item of the same project.** A link to or from another project never matches a nested
+  condition, and the result cannot be used to find out anything about that item (the negation is true for it, as for an
+  absent link). Existence (`:*`) still counts such links.
+- An unknown field or link type inside the braces is refused with its name (422). Words with a brace in them are quoted
+  (`"{x}"`); braces outside a link condition are an error.
+- In JSON a nested condition is `{"field": "link.verifies.in", "op": "match", "match": [<conditions>]}` (`"not": true`
+  negates it); `/query/parse` and `/query/format` convert in both directions, so saved views, boards and bulk edit keep
+  it. The query bar shows it as one chip (changed in the query text); *has a linked item that matches / has none that
+  matches* switches the negation.
+- **Limits** (answered with a 422, never a crash): a query is at most 4,000 characters; parentheses, `NOT` chains and
+  braces may be nested 8 levels deep in total; JSON groups 8 levels; 40 conditions per query.
+- SQL: one correlated `EXISTS` per link condition over the link and an alias of the item table; the conditions count
+  towards the limit of 40 per query.
+
+Reports use the same language in their item filter (`ql`, [12.12](12-engineering-backbone.md#1212-report-filters-and-sums)).
+The assistant's `search_items` tool takes it through its `query_language` argument and therefore understands the
+braces without further changes.
+
 ## 15.2 Configurable table and preview
 
 - **Columns**: key, title, type, status, version, owner, updated, created, created by, applicability and every custom

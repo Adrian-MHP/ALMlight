@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import uuid
 from collections import defaultdict
 from datetime import timedelta
 from typing import Any
 
 from openpyxl import Workbook
-from sqlalchemy import Select, func, select
+from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import Numeric, Select, case, func, select
 from sqlalchemy.orm import Session
 
 from almlight.core.db import utcnow
@@ -22,10 +24,13 @@ from almlight.core.errors import DomainError, Forbidden, NotFound, ValidationFai
 from almlight.modules.audit import service as audit
 from almlight.modules.identity.models import User
 from almlight.modules.io.xlsx_safe import escape_cell
+from almlight.modules.items import query as item_query
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import DEFER_HEAVY, Item, ItemVersion
 from almlight.modules.links import service as links_svc
 from almlight.modules.projects.access import Viewer, has_role
+from almlight.modules.projects.marking import Stamp, stamp_workbook
+from almlight.modules.projects.metamodel import FieldDef
 from almlight.modules.projects.models import Project
 from almlight.modules.reports import kpis
 from almlight.modules.reports.models import Report
@@ -54,10 +59,46 @@ def get_report(db: Session, project: Project, user: User, report_id: uuid.UUID) 
     return r
 
 
-def _check_widgets(widgets: list[Widget]) -> list[dict[str, Any]]:
+def value_field_of(project: Project, w: Widget) -> FieldDef:
+    """The number field a ``sum`` / ``avg`` widget aggregates: a custom number or integer field of the model."""
+    name = (w.value_field or "").strip()
+    if not name:
+        raise ValidationFailed(f"The {w.metric} metric needs a value_field (a number field)")
+    key = name[6:] if name.startswith("field.") else name
+    fdef = item_query.custom_fields(project).get(key)
+    if fdef is None:
+        raise ValidationFailed(f"Unknown value field '{name}'", {"value_field": name})
+    if fdef.type not in ("integer", "number"):
+        raise ValidationFailed(f"'{name}' is a {fdef.type} field; {w.metric} needs a number or integer field",
+                               {"value_field": name})
+    return fdef
+
+
+def check_widget(project: Project, w: Widget) -> None:
+    """Refuse a widget the model cannot answer: a query-language filter that does not parse (unknown field or link
+    type, nesting too deep) and a sum / average over anything but a number field."""
+    for f in (w.filter, w.percent_of):
+        if f is not None and f.ql and f.ql.strip():
+            item_query.parse_query(project, f.ql)
+    if w.type == "kpi" and w.metric in ("sum", "avg"):
+        value_field_of(project, w)
+    if w.type == "kpi" and w.metric == "percent" and w.percent_of is not None:
+        # the numerator joins both filters as "(a) (b)": that text has limits of its own (length, nesting) which each
+        # part may pass alone, and a KPI whose combined filter breaks them would fail at every evaluation
+        combined = _both(w.filter.ql, w.percent_of.ql)
+        if combined and len(combined) > item_query.MAX_QUERY_LENGTH:
+            raise ValidationFailed(f"The filter and the numerator of this KPI together make a query longer than "
+                                   f"{item_query.MAX_QUERY_LENGTH} characters")
+        if combined and combined.strip():
+            item_query.parse_query(project, combined)
+
+
+def _check_widgets(project: Project, widgets: list[Widget]) -> list[dict[str, Any]]:
     ids = [w.id for w in widgets]
     if len(ids) != len(set(ids)):
         raise ValidationFailed("Widget ids must be unique")
+    for w in widgets:
+        check_widget(project, w)
     return [w.model_dump(mode="json") for w in widgets]
 
 
@@ -69,7 +110,7 @@ def create_report(db: Session, project: Project, actor: User, body: ReportIn) ->
             raise ValidationFailed(f"Unknown report template '{body.template}'", {"available": sorted(TEMPLATES)})
         widgets = widgets or [Widget.model_validate(w) for w in tpl["widgets"]]
     report = Report(project_id=project.id, title=body.title.strip(), description=body.description,
-                    visibility=body.visibility, widgets=_check_widgets(widgets), template_key=body.template,
+                    visibility=body.visibility, widgets=_check_widgets(project, widgets), template_key=body.template,
                     owner_id=actor.id)
     db.add(report)
     db.flush()
@@ -88,7 +129,7 @@ def update_report(db: Session, project: Project, actor: User, report: Report, bo
     report.title = body.title.strip()
     report.description = body.description
     report.visibility = body.visibility
-    report.widgets = _check_widgets(body.widgets)
+    report.widgets = _check_widgets(project, body.widgets)
     report.updated_at = utcnow()
     audit.record(db, actor=actor, action="report.updated", entity_type="report", entity_id=report.id,
                  project_id=project.id, summary=f"Updated report '{report.title}'")
@@ -109,16 +150,24 @@ def delete_report(db: Session, project: Project, actor: User, report: Report) ->
 _HEAVY = DEFER_HEAVY
 
 
-def _statement(project: Project, f: ItemFilter) -> Select:
+def _statement(project: Project, f: ItemFilter, db: Session | None = None,
+               user_id: uuid.UUID | None = None) -> Select:
+    """The items a filter selects — through the same engine and project scope as the item list. ``ql`` is the query
+    language of the item list (its words join ``q``; conditions, also on linked items, apply as in the list)."""
     for t in f.types:
         items_svc.item_type(project, t)
+    q, conditions = f.q, None
+    if f.ql and f.ql.strip():
+        text, parsed = item_query.parse_query(project, f.ql)
+        q = " ".join(x for x in (f.q, text) if x) or None
+        conditions = parsed or None
     return items_svc._filtered(project, items_svc.ItemQuery(
-        q=f.q, types=f.types or None, states=f.states or None, owner_id=f.owner, suspect=f.suspect,
-        field_filters=f.fields or None))
+        q=q, types=f.types or None, states=f.states or None, owner_id=f.owner, suspect=f.suspect,
+        field_filters=f.fields or None, conditions=conditions, user_id=user_id), db)
 
 
-def select_items(db: Session, project: Project, f: ItemFilter) -> list[Item]:
-    stmt = _statement(project, f)
+def select_items(db: Session, project: Project, f: ItemFilter, user_id: uuid.UUID | None = None) -> list[Item]:
+    stmt = _statement(project, f, db, user_id)
     items = list(db.execute(stmt.options(*_HEAVY).order_by(Item.type_key, Item.seq).limit(MAX_ITEMS)).scalars())
     if f.variant:
         variant = items_svc.get_item(db, project, f.variant)
@@ -127,13 +176,62 @@ def select_items(db: Session, project: Project, f: ItemFilter) -> list[Item]:
     return items
 
 
-def count_items(db: Session, project: Project, f: ItemFilter) -> int:
+def count_items(db: Session, project: Project, f: ItemFilter, user_id: uuid.UUID | None = None) -> int:
     """How many items the filter selects, counted in the database. A variant filter evaluates each item's
     applicability expression, which only Python can, so it counts the loaded items."""
     if f.variant:
-        return len(select_items(db, project, f))
-    stmt = _statement(project, f)
+        return len(select_items(db, project, f, user_id))
+    stmt = _statement(project, f, db, user_id)
     return db.execute(stmt.with_only_columns(func.count(Item.id)).order_by(None)).scalar_one()
+
+
+def _aggregate(db: Session, project: Project, w: Widget, user_id: uuid.UUID | None) -> dict[str, Any]:
+    """KPI ``sum`` / ``avg`` of a number field over the selected items, in the database. An item without a value
+    (or with a non-number) is not a zero: it is left out of the sum and the average and reported as ``missing``."""
+    fdef = value_field_of(project, w)
+    base = {"metric": w.metric, "value_field": fdef.key, "field_label": fdef.label, "unit": ""}
+    if w.filter.variant:  # applicability is evaluated per item
+        selected = select_items(db, project, w.filter, user_id)
+        vals = [v for it in selected for v in [it.fields.get(fdef.key)]
+                if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        total_items, counted, total = len(selected), len(vals), sum(vals)
+        try:
+            avg = total / counted if counted else None
+        except OverflowError:  # integers too large for a float
+            avg = None
+    else:
+        el = Item.fields[fdef.key]
+        num = case((func.jsonb_typeof(el) == "number", el.astext.cast(Numeric)), else_=None)
+        stmt = _statement(project, w.filter, db, user_id).with_only_columns(
+            func.count(Item.id), func.count(num), func.sum(num), func.avg(num)).order_by(None)
+        total_items, counted, total, avg = db.execute(stmt).one()
+        total = total if total is not None else 0
+    raw = total if w.metric == "sum" else avg
+    value = _plain_number(raw)
+    status = None
+    if w.target is not None and value is not None:
+        status = "good" if value >= w.target else "bad"
+    out = {**base, "value": value, "count": total_items, "counted": counted, "missing": total_items - counted,
+           "target": w.target, "status": status}
+    if value is None and (raw is not None or (counted and w.metric == "avg")):
+        out["note"] = NOT_REPRESENTABLE
+    return out
+
+
+NOT_REPRESENTABLE = "The result is too large to be shown as a number"
+
+
+def _plain_number(v: Any) -> int | float | None:
+    """A sum or average as a JSON number; None when it is not one (too large for a float, infinite, not a number)."""
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(f):  # JSON cannot carry it: the whole report would answer 500
+        return None
+    return int(f) if f.is_integer() else round(f, 6)
 
 
 def _applies(expr: str | None, selection: set[str]) -> bool:
@@ -143,9 +241,15 @@ def _applies(expr: str | None, selection: set[str]) -> bool:
         return False
 
 
+def _both(a: str | None, b: str | None) -> str | None:
+    """Two query-language filters as one (both must hold)."""
+    return f"({a}) ({b})" if a and b else (b or a)
+
+
 def _merge(a: ItemFilter, b: ItemFilter) -> ItemFilter:
     return ItemFilter(
-        types=b.types or a.types, states=b.states or a.states, q=b.q or a.q, fields={**a.fields, **b.fields},
+        types=b.types or a.types, states=b.states or a.states, q=b.q or a.q,
+        ql=_both(a.ql, b.ql), fields={**a.fields, **b.fields},
         owner=b.owner or a.owner, suspect=b.suspect if b.suspect is not None else a.suspect,
         variant=b.variant or a.variant,
     )
@@ -235,12 +339,13 @@ def _json_value(json_type: str | None, text: str | None) -> Any:
     return text
 
 
-def _grouped_counts(db: Session, project: Project, f: ItemFilter, dims: list[str],
-                    labels: _Labels) -> list[tuple[list[tuple[str, str]], int]]:
+def _grouped_counts(db: Session, project: Project, f: ItemFilter, dims: list[str], labels: _Labels,
+                    user_id: uuid.UUID | None = None) -> list[tuple[list[tuple[str, str]], int]]:
     """Count the items per combination of the dimensions in the database: [([(key, label) per dim], count)]."""
     cols_per_dim = [_dimension_columns(d) for d in dims]
     cols = [Item.type_key, *[c for cs in cols_per_dim for c in cs]]
-    stmt = _statement(project, f).with_only_columns(*cols, func.count(Item.id)).group_by(*cols).order_by(None)
+    stmt = _statement(project, f, db, user_id).with_only_columns(*cols, func.count(Item.id))
+    stmt = stmt.group_by(*cols).order_by(None)
     out = []
     for row in db.execute(stmt).all():
         type_key, n, pos, keys = row[0], row[-1], 1, []
@@ -284,17 +389,27 @@ def evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> dic
         return {"ok": True, **_evaluate(db, project, w, viewer=viewer)}
     except DomainError as exc:
         return {"ok": False, "error": exc.message}
+    except PydanticValidationError:  # saved before the combined filter was checked: this widget fails, not the report
+        return {"ok": False, "error": "The filter and the numerator of this KPI cannot be combined (too long)"}
+
+
+def _uid(viewer: Viewer) -> uuid.UUID | None:
+    """The user a filter's ``me`` and ``watched`` refer to (a system reader has none)."""
+    return viewer.id if isinstance(viewer, User) else None
 
 
 def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> dict[str, Any]:
     if w.type == "markdown":
         return {"text": w.text}
     if w.type == "kpi":
-        base = count_items(db, project, w.filter)
+        uid = _uid(viewer)
+        if w.metric in ("sum", "avg"):
+            return _aggregate(db, project, w, uid)
+        base = count_items(db, project, w.filter, uid)
         if w.metric == "count":
             return {"value": base, "unit": "", "target": w.target,
                     "status": None if w.target is None else ("good" if base >= w.target else "bad")}
-        num = count_items(db, project, _merge(w.filter, w.percent_of or ItemFilter()))
+        num = count_items(db, project, _merge(w.filter, w.percent_of or ItemFilter()), uid)
         pct = round(100 * num / base) if base else 0
         return {"value": pct, "unit": "%", "numerator": num, "denominator": base, "target": w.target,
                 "status": None if w.target is None else ("good" if pct >= w.target else "bad")}
@@ -304,9 +419,10 @@ def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> di
         for d in dims:
             check_dimension(d)
         if w.filter.variant:  # applicability is evaluated per item
-            counted = [([labels.group_value(it, d) for d in dims], 1) for it in select_items(db, project, w.filter)]
+            counted = [([labels.group_value(it, d) for d in dims], 1)
+                       for it in select_items(db, project, w.filter, _uid(viewer))]
         else:
-            counted = _grouped_counts(db, project, w.filter, dims, labels)
+            counted = _grouped_counts(db, project, w.filter, dims, labels, _uid(viewer))
         groups: dict[str, dict[str, Any]] = {}
         stacks: dict[str, str] = {}
         total = 0
@@ -326,17 +442,17 @@ def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> di
                 "stacks": [{"key": k, "label": v} for k, v in _stack_order(project, w.stack_by, stacks)]}
     if w.type == "table":
         if w.filter.variant:  # applicability is evaluated per item: select, then sort and cut in Python
-            selected = select_items(db, project, w.filter)
+            selected = select_items(db, project, w.filter, _uid(viewer))
             order = {"key": lambda i: (i.type_key, i.seq), "title": lambda i: i.title.lower(),
                      "-updated": lambda i: -i.updated_at.timestamp(), "updated": lambda i: i.updated_at.timestamp(),
                      "state": lambda i: (i.state or "", i.seq)}
             selected.sort(key=order.get(w.sort, order["key"]))
             items, total = selected[: w.limit], len(selected)
         else:
-            stmt = _statement(project, w.filter).options(*_HEAVY)
+            stmt = _statement(project, w.filter, db, _uid(viewer)).options(*_HEAVY)
             items = list(db.execute(stmt.order_by(*_TABLE_ORDER.get(w.sort, _TABLE_ORDER["key"])())
                                     .limit(w.limit)).scalars())
-            total = count_items(db, project, w.filter)
+            total = count_items(db, project, w.filter, _uid(viewer))
         labels = _Labels(db, project)
         rows = []
         for it in items:
@@ -365,7 +481,7 @@ def _evaluate(db: Session, project: Project, w: Widget, *, viewer: Viewer) -> di
             rows.append(row)
         return {"columns": w.columns, "rows": rows, "total": total}
     if w.type == "trend":
-        return _trend(db, project, w)
+        return _trend(db, project, w, _uid(viewer))
     if w.type == "coverage":
         type_key = w.coverage_type or next(
             (t.key for t in project.model.item_types if t.category == "requirement"), None)
@@ -412,8 +528,8 @@ def _period_starts(interval: str, periods: int) -> list:
     return [start - timedelta(weeks=i) for i in reversed(range(periods))]
 
 
-def _trend(db: Session, project: Project, w: Widget) -> dict[str, Any]:
-    items = select_items(db, project, w.filter)
+def _trend(db: Session, project: Project, w: Widget, user_id: uuid.UUID | None = None) -> dict[str, Any]:
+    items = select_items(db, project, w.filter, user_id)
     ids = [i.id for i in items]
     starts = _period_starts(w.interval, w.periods)
     trunc = func.date_trunc(w.interval, func.timezone("UTC", Item.created_at))
@@ -466,12 +582,17 @@ def _matrix(db: Session, project: Project, rows_type: str, cols_type: str) -> di
 # --- export ------------------------------------------------------------------------------------------
 
 
-def export_xlsx(db: Session, project: Project, report: Report, *, viewer: Viewer) -> bytes:
+def export_xlsx(db: Session, project: Project, report: Report, *, viewer: Viewer,
+                marking: Stamp | None = None) -> bytes:
+    """The report as a workbook. ``marking``: the information classification in the sheets' page header and footer,
+    in the workbook's category property and as a line of the summary sheet."""
     wb = Workbook()
     summary = wb.active
     summary.title = "Report"
     summary.append([escape_cell(report.title)])
     summary.append([escape_cell(f"Project {project.key} — generated {utcnow():%Y-%m-%d %H:%M} UTC")])
+    if marking is not None:
+        summary.append([escape_cell(marking.text)])
     summary.append([])
     used_titles: set[str] = {"Report"}
     for raw in report.widgets:
@@ -494,6 +615,7 @@ def export_xlsx(db: Session, project: Project, report: Report, *, viewer: Viewer
         ws = wb.create_sheet(_sheet_name(name))
         for row in _rows_for_sheet(w, data):
             ws.append([_cell(v) for v in row])
+    stamp_workbook(wb, marking)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

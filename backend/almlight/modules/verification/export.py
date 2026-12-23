@@ -30,7 +30,9 @@ from almlight.core.db import utcnow
 from almlight.core.errors import ValidationFailed
 from almlight.modules.io import xlsx_safe
 from almlight.modules.items.models import Item
+from almlight.modules.projects import marking as marking_mod
 from almlight.modules.projects.access import Viewer
+from almlight.modules.projects.marking import Stamp, stamp_workbook
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import metrics, service
 from almlight.modules.verification.models import RESULTS
@@ -150,7 +152,19 @@ def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = 
     }
 
 
-def export_json(model: dict[str, Any]) -> bytes:
+def marking_stamp(db: Session, project: Project, model: dict[str, Any], locale: str | None = None) -> Stamp | None:
+    """The information classification of a run export: the highest of the project's default and the run, the test
+    cases, the requirements and the defects the export names (by key, in this project)."""
+    keys = [model["run"]["key"], *(r["test_case"] for r in model["records"]),
+            *(r["requirement"] for r in model["requirements"]), *(d["defect"] for d in model["defects"])]
+    return marking_mod.effective(db, project, ids=marking_mod.ids_for_keys(db, project, keys), locale=locale)
+
+
+def export_json(model: dict[str, Any], marking: Stamp | None = None) -> bytes:
+    """``marking`` is a top-level key of the file; a reader of the format (the offline import) ignores keys it does
+    not know."""
+    if marking is not None:
+        model = {**model, "marking": marking.as_dict()}
     return json.dumps(model, ensure_ascii=False, indent=2).encode("utf-8")
 
 
@@ -253,13 +267,15 @@ def _origin_sheet(wb: Workbook, model: dict[str, Any]) -> None:
     ws.sheet_state = "hidden"
 
 
-def export_xlsx(model: dict[str, Any], locale: str | None = None) -> bytes:
+def export_xlsx(model: dict[str, Any], locale: str | None = None, marking: Stamp | None = None) -> bytes:
     """Sheets Summary, Records, Steps (unless left out), Requirements and Defects, and the hidden ``_ariadne`` sheet.
     The shaded columns of Records and Steps are the form of the offline execution."""
     t = lambda text: i18n.t(locale, text)  # noqa: E731
     wb = Workbook()
     summary = [[safe_cell(a), safe_cell(_flat(b))] for a, b in _summary_rows(model, locale)]
     summary.append([t("Offline execution"), t("Fill in the shaded columns, then import the file in the run")])
+    if marking is not None:  # on the Summary sheet, which the offline import does not read; never in Records
+        summary.append([t("Information classification"), safe_cell(marking.text)])
     _sheet(wb, "Summary", [t("Property"), t("Value")], summary, first=True)
     records = model["records"]
     ws = _sheet(wb, "Records", RECORD_COLUMNS, _table(records, RECORD_COLUMNS))
@@ -273,6 +289,7 @@ def export_xlsx(model: dict[str, Any], locale: str | None = None) -> bytes:
     _sheet(wb, "Requirements", REQUIREMENT_COLUMNS, _table(model["requirements"], REQUIREMENT_COLUMNS))
     _sheet(wb, "Defects", DEFECT_COLUMNS, _table(model["defects"], DEFECT_COLUMNS))
     _origin_sheet(wb, model)
+    stamp_workbook(wb, marking)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

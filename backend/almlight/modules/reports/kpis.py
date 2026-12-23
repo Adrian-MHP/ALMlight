@@ -55,7 +55,8 @@ def reuse(db: Session, project: Project) -> dict[str, Any]:
         .order_by(Item.seq)
     ).scalars().all() if element_types else []
     ids = {e.id for e in elements}
-    structural = project.model.structural_link_types()
+    # reuse is a statement about the design: the default structure view counts (a model without views: every structure)
+    structural = project.model.default_scope_links()
     parents: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
     level_of: dict[uuid.UUID, str | None] = {e.id: e.fields.get("level") for e in elements}
     if ids and structural:

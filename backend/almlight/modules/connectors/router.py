@@ -27,6 +27,7 @@ from almlight.modules.integrations.models import IntegrationSetting
 from almlight.modules.io.router import ExportFilter
 from almlight.modules.items import service as items_svc
 from almlight.modules.items.models import Item
+from almlight.modules.projects import marking
 from almlight.modules.projects.access import get_project
 from almlight.modules.projects.models import Project
 
@@ -60,10 +61,6 @@ def _localised(result: dict[str, Any], locale: str) -> dict[str, Any]:
     result["warnings"] = [tr(w, locale) for w in result["warnings"]]
     result["errors"] = [tr(e, locale) for e in result["errors"]]
     return result
-
-
-def _download(content: bytes, name: str, media: str) -> Response:
-    return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def _items(db: Session, project: Project, user: User, f: ExportFilter, types: set[str]) -> list[Item]:
@@ -104,17 +101,19 @@ def ea_import(project_key: str, file: UploadFile = File(...),
 
 @router.get("/projects/{project_key}/connectors/ea/export.xmi", summary="Export items as Enterprise Architect XMI 2.1")
 def ea_export(project_key: str, f: ExportFilter = Depends(), user: User = Depends(current_user),
-              db: Session = Depends(get_db)) -> Response:
+              db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     items = _items(db, project, user, f, set(ea.TYPE_OUT))
-    return _download(ea.export_xmi(db, project, items), f"{project.key}-ea.xmi", "application/xml")
+    stamp = marking.effective(db, project, ids=[i.id for i in items], locale=locale)
+    return marking.deliver(db, project, user, ea.export_xmi(db, project, items, stamp), f"{project.key}-ea.xmi",
+                           "application/xml", kind="ea.xmi", stamp=stamp, count=len(items))
 
 
 @router.post("/projects/{project_key}/connectors/ea/writeback",
              summary="Write items into a copy of an EA model (.qea): update known elements, add new ones")
 def ea_writeback(project_key: str, file: UploadFile = File(...), package: str = Form(...),
                  ql: str | None = Form(default=None), user: User = Depends(current_user),
-                 db: Session = Depends(get_db)) -> Response:
+                 db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user, "contributor")
     f = ExportFilter(type=None, q=None, state=None, suspect=None, link_type=None, link_dir="out", link_exists=None,
                      planned_in=None, cond=None, ql=ql or None, sort="key")
@@ -126,9 +125,11 @@ def ea_writeback(project_key: str, file: UploadFile = File(...), package: str = 
                  details=counts)
     db.commit()
     name = (file.filename or "model.qea").rsplit(".", 1)[0] + "-ariadne.qea"
-    resp = _download(data, name, "application/octet-stream")
-    resp.headers["X-Ariadne-Counts"] = json.dumps(counts)
-    return resp
+    # the file is a copy of the customer's own EA database: header, file name and audit carry the marking, its
+    # contents are not rewritten
+    stamp = marking.effective(db, project, ids=[i.id for i in items], locale=locale)
+    return marking.deliver(db, project, user, data, name, "application/octet-stream", kind="ea.writeback",
+                           stamp=stamp, count=len(items), extra={"X-Ariadne-Counts": json.dumps(counts)})
 
 
 # --- medini analyze -------------------------------------------------------------------------------------------
@@ -154,14 +155,19 @@ def medini_import(project_key: str, file: UploadFile = File(...), kind: str = Fo
 
 @router.get("/projects/{project_key}/connectors/medini/{kind}.xlsx", summary="HARA or FMEA as Excel for medini analyze")
 def medini_export(project_key: str, kind: str, user: User = Depends(current_user),
-                  db: Session = Depends(get_db)) -> Response:
+                  db: Session = Depends(get_db), locale: str = Depends(ui_locale)) -> Response:
     project = get_project(db, project_key, user)
     if kind not in ("hara", "fmea"):
         raise ValidationFailed("Choose hara or fmea")
-    export = medini.export_hara if kind == "hara" else medini.export_fmea
-    data = export(db, project, viewer=user)
-    return _download(data, f"{project.key}-{kind}.xlsx",
-                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    table = medini.hara_table if kind == "hara" else medini.fmea_table
+    rows, reached = table(db, project, viewer=user)
+    # the sheet names hazards or risks and the goals and actions linked to them: the project's highest marking, and
+    # each other project whose goals or actions are in the sheet (key, title, safe state, FTTI) with its own marking
+    stamp, shares = marking.of_project_reaching(db, project, reached, locale=locale)
+    data = medini.workbook(kind, rows, stamp)
+    return marking.deliver(db, project, user, data, f"{project.key}-{kind}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", kind=f"medini.{kind}",
+                           stamp=stamp, count=sum(s.count for s in shares) if stamp else 0, shares=shares)
 
 
 # --- SysML v2 -------------------------------------------------------------------------------------------------

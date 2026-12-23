@@ -20,10 +20,14 @@ from almlight.core.errors import install_error_handlers
 from almlight.modules.assistant.router import router as assistant_router
 from almlight.modules.baselines.router import router as baselines_router
 from almlight.modules.boards.router import router as boards_router
+from almlight.modules.bom.compare import router as bom_compare_router
+from almlight.modules.bom.derive import router as bom_derive_router
 from almlight.modules.bom.router import router as bom_router
 from almlight.modules.branches.router import router as branches_router
 from almlight.modules.collab import router as collab
+from almlight.modules.connectors.erp_router import router as erp_router
 from almlight.modules.connectors.router import router as connectors_router
+from almlight.modules.derivation.router import router as derivation_router
 from almlight.modules.diagrams.router import router as diagrams_router
 from almlight.modules.doc_collections.router import router as collections_router
 from almlight.modules.doctemplates.router import router as doctemplates_router
@@ -128,8 +132,10 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
-    # the ceiling above every upload limit (the project archive takes up to 200 MB) + 1 MB for the form around a file
-    app.add_middleware(BodyLimitMiddleware, max_bytes=(max(settings.max_upload_mb, 200) + 1) * 1024 * 1024)
+    # the ceiling above every upload limit (the project archive takes up to 200 MB; a batch of files up to
+    # max_batch_upload_mb) + 1 MB for the form around a file
+    app.add_middleware(BodyLimitMiddleware,
+                       max_bytes=(max(settings.max_upload_mb, settings.max_batch_upload_mb, 200) + 1) * 1024 * 1024)
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                            allow_methods=["*"], allow_headers=["*"])
@@ -151,7 +157,8 @@ def create_app() -> FastAPI:
               reports_router, documents_router, collections_router, images_router, collab.router, live_router,
               risks_router, bom_router, planning_router, notifications_router, queries_router, files_router,
               doctemplates_router, boards_router, worklog_router, vcs_router,
-              connectors_router, assistant_router, diagrams_router, functional_router, ratings_router):
+              connectors_router, assistant_router, diagrams_router, functional_router, ratings_router,
+              derivation_router, bom_compare_router, bom_derive_router, erp_router):
         app.include_router(r, prefix=API_PREFIX)
     collab.install()
 

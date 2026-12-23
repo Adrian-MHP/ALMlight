@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { ActionIcon, Anchor, Badge, Button, Card, Group, Select, Table, Text, TextInput } from "@mantine/core";
-import { IconBrandGithub, IconBrandAzure, IconLink, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconBrandGithub, IconBrandAzure, IconBulb, IconLink, IconPlus, IconTrash } from "@tabler/icons-react";
 import { api } from "@/api/client";
 import { useProjectMutation, useRefs } from "@/api/hooks";
 import type { ItemDetail } from "@/api/types";
 import { fmtDateTime } from "@/lib/format";
+import { ItemLink } from "@/components/badges";
 import { useProjectCtx } from "../ProjectLayout";
 import { RevisionsSection } from "./RevisionsSection";
 import { tx } from "@/lib/i18n";
@@ -23,7 +24,9 @@ function SystemIcon({ system }: { system: string }) {
 
 export function DevelopmentTab({ item }: { item: ItemDetail }) {
   const { key, can } = useProjectCtx();
-  const refs = useRefs(key, item.key).data ?? [];
+  const allRefs = useRefs(key, item.key).data ?? [];
+  const derived = allRefs.filter((r) => r.system === "derive");  // provenance of a derivation rule (docs/24), not an external artefact
+  const refs = allRefs.filter((r) => r.system !== "derive");
   const [system, setSystem] = useState<string | null>("url");
   const [kind, setKind] = useState("link");
   const [url, setUrl] = useState("");
@@ -34,6 +37,7 @@ export function DevelopmentTab({ item }: { item: ItemDetail }) {
   return (
     <>
       <RevisionsSection item={item} />
+      {derived.map((r) => <DerivedFrom key={r.id} data={r.data} />)}
       <Text fw={600} mb={4}>{tx("Other references")}</Text>
       <Text size="sm" c="dimmed" mb="sm">
         {tx("Artefacts of other systems linked to")} {item.key}{tx(": CAD and PDM models, builds, work items and anything with a URL. Pull requests and work items are added automatically when they mention")} <span className="item-key">{item.key}</span>{tx(". Commits of a connected repository belong above, under Linked revisions.")}
@@ -69,5 +73,26 @@ export function DevelopmentTab({ item }: { item: ItemDetail }) {
         </Card>
       )}
     </>
+  );
+}
+
+/** Where a derived item comes from: the rule, the sources with their versions, who confirmed it and when. */
+function DerivedFrom({ data }: { data: Record<string, unknown> }) {
+  const sources = (data.sources as { key: string; version: string }[] | undefined) ?? [];
+  return (
+    <Card withBorder padding="sm" mb="md" data-testid="derived-from">
+      <Group gap={6} mb={4}><IconBulb size={16} /><Text fw={600}>{data.source === "model" ? tx("Suggested by a language model") : tx("Derived by a rule")}</Text></Group>
+      {data.source === "model"
+        ? <Text size="sm" data-testid="derived-model">{tx("suggested by {model}", { model: String(data.model ?? "") })} <Text span size="xs" c="dimmed">— {String(data.rule_label ?? "")}</Text></Text>
+        : <Text size="sm">{String(data.rule_label ?? data.rule)} <Text span size="xs" c="dimmed" className="mono">({String(data.rule)})</Text></Text>}
+      <Group gap={6} mt={4}>
+        <Text size="xs" c="dimmed">{tx("Derived from")}</Text>
+        {sources.map((s) => <Group key={s.key} gap={2}><ItemLink item={{ key: s.key }} /><Text size="xs" c="dimmed">{s.version}</Text></Group>)}
+      </Group>
+      <Text size="xs" c="dimmed" mt={4}>
+        {tx("Confirmed by {who}", { who: String(data.confirmed_by ?? "") })}{data.confirmed_at ? ` · ${fmtDateTime(String(data.confirmed_at))}` : ""}
+        {" · "}{tx("derived at version {v}", { v: String(data.version_label ?? data.version ?? "") })}
+      </Text>
+    </Card>
   );
 }

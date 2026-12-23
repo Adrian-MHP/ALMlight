@@ -23,8 +23,10 @@ from almlight.modules.images.models import InlineImage
 from almlight.modules.items import storage
 from almlight.modules.items.models import Blob, Item, ItemVersion
 from almlight.modules.links.models import Link
-from almlight.modules.projects.metamodel import parse_config
+from almlight.modules.projects.marking import Stamp
+from almlight.modules.projects.metamodel import dump_config, parse_config
 from almlight.modules.projects.models import Project, ProjectCounter, ProjectMember
+from almlight.modules.projects.service import clean_key
 from almlight.modules.workflow.models import WorkflowEvent
 
 FORMAT = "almlight-project-archive"
@@ -32,7 +34,10 @@ FORMAT_VERSION = 2
 READABLE_VERSIONS = (1, 2)
 
 
-def export_archive(db: Session, project: Project) -> dict[str, Any]:
+def export_archive(db: Session, project: Project, *, marking: Stamp | None = None) -> dict[str, Any]:
+    """The archive. ``marking`` is the information classification the file carries (the highest of the project's
+    default and every version of every item): written to the manifest, and the project's own default is kept so that
+    an import does not shed it."""
     users = {u.id: u.username for u in db.execute(select(User)).scalars()}
     items = db.execute(
         select(Item).where(Item.project_id == project.id, Item.deleted_at.is_(None)).order_by(Item.type_key, Item.seq)
@@ -77,8 +82,9 @@ def export_archive(db: Session, project: Project) -> dict[str, Any]:
     data = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
+        "marking": marking.as_dict() if marking else None,
         "project": {"key": project.key, "name": project.name, "description": project.description,
-                    "template_key": project.template_key, "config": project.config},
+                    "template_key": project.template_key, "config": project.config, "marking": project.marking},
         "items": [{
             "key": i.key, "type": i.type_key, "state": i.state, "owner": users.get(i.owner_id),
             "released_version_no": next((v.version_no for v in versions[i.id] if v.id == i.released_version_id),
@@ -109,23 +115,46 @@ def _images(db: Session, project: Project, shas: set[str]) -> list[dict[str, Any
              "width": r.width, "height": r.height} for r in sorted(rows, key=lambda r: r.sha256)]
 
 
+def _check_attachment_hashes(data: dict[str, Any]) -> None:
+    """Attachment metadata names files in the content store by SHA-256. An archive is untrusted input: every hash
+    must be a plain lower-case hex SHA-256 and listed among the archive's own blobs, so a crafted value such as an
+    absolute path or ``../..`` can never reach the store's path functions."""
+    blobs = data.get("blobs", [])
+    if not isinstance(blobs, list) or not all(storage.valid_sha256(b) for b in blobs):
+        raise ValidationFailed("The archive lists a file hash that is not a SHA-256")
+    listed = set(blobs)
+    for raw in data.get("items", []):
+        for v in raw.get("versions") or []:
+            for a in v.get("attachments") or []:
+                sha = a.get("sha256") if isinstance(a, dict) else None
+                if not storage.valid_sha256(sha) or sha not in listed:
+                    raise ValidationFailed("An attachment of the archive has a file hash that is invalid or not "
+                                           f"listed among the archive's blobs ({raw.get('key')})",
+                                           {"item": raw.get("key")})
+
+
 def import_archive(db: Session, actor: User, data: dict[str, Any], *, new_key: str, new_name: str | None = None
                    ) -> Project:
     if data.get("format") != FORMAT or data.get("format_version") not in READABLE_VERSIONS:
         raise ValidationFailed("Not a project archive of this application (format/version mismatch)")
     legacy = data.get("format_version") == 1
+    _check_attachment_hashes(data)
 
     def text(value: str | None) -> str:
         value = value or ""
         return markdown_to_html(value) if legacy and value and not looks_like_html(value) else value
-    new_key = new_key.strip().upper()
+    new_key = clean_key(new_key)  # the rule of every new project: the key reaches file names and headers
     if db.execute(select(Project.id).where(Project.key == new_key)).scalar():
         raise Conflict(f"Project key '{new_key}' is already in use")
     src = data["project"]
-    template = parse_config(src["config"])  # validates the configuration
+    template = parse_config(src["config"])  # the parser of PUT /config: an invalid model is refused (422)
+    # the validated, normalised model is stored (defaults filled in), not the raw text of the file
     project = Project(key=new_key, name=new_name or src["name"], description=src.get("description"),
-                      template_key=src.get("template_key", template.key), config=src["config"],
+                      template_key=src.get("template_key", template.key), config=dump_config(template),
                       created_by=actor.id)
+    # the default marking travels with the project: an import must not strip a label (an unknown level is dropped)
+    if src.get("marking") in {m.key for m in template.markings}:
+        project.marking = src["marking"]
     db.add(project)
     db.flush()
     db.add(ProjectMember(project_id=project.id, user_id=actor.id, role="manager"))

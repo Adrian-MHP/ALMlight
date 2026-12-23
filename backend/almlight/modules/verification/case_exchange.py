@@ -143,6 +143,8 @@ def select_cases(db: Session, project: Project, user: User, *, document: str | N
         src = SelectionIn(source="keys", keys=keys) if keys else SelectionIn(source="document", document=document)
         src.include_obsolete = include_obsolete
         items = [c.item for c in selection.resolve(db, project, None, src, user).candidates if c.status == "new"]
+        if keys:  # named cases follow the same rule as a document or a query: obsolete ones only when asked for
+            items = [i for i in items if include_obsolete or not _is_obsolete(project, i)]
         if filtered:  # the whole filter result, never a capped part of it
             allowed = {i.id for i in matching()}
             items = [i for i in items if i.id in allowed]

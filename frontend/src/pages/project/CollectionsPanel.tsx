@@ -41,7 +41,9 @@ export function CollectionsPanel() {
 function CollectionDetail({ c }: { c: DocCollection }) {
   const { key, model, can } = useProjectCtx();
   const baselines = useBaselines(key).data ?? [];
-  const docs = useItems(key, { type: model.documentTypes.map((t) => t.key), limit: 200 }).data?.items ?? [];
+  // no document type means no documents: without the guard an empty `type` list is dropped and every item is offered
+  const docTypes = model.documentTypes.map((t) => t.key);
+  const docs = useItems(key, { type: docTypes, limit: 200 }, docTypes.length > 0).data?.items ?? [];
   const [doc, setDoc] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<string | null>(null);
   const add = useProjectMutation(key, () => api.post(`/projects/${key}/collections/${c.id}/documents`, { document: doc, baseline }),
@@ -84,7 +86,11 @@ function CollectionDetail({ c }: { c: DocCollection }) {
           ))}
         </Table.Tbody>
       </Table>
-      {open && can("reviewer") && (
+      {open && can("reviewer") && docTypes.length === 0 && (
+        <Text c="dimmed" size="sm" mt="sm" data-testid="collection-no-document-types">
+          {tx("This information model has no document type, so there is nothing to add to a collection.")}</Text>
+      )}
+      {open && can("reviewer") && docTypes.length > 0 && (
         <Group align="flex-end" mt="sm">
           <Select label={tx("Document")} placeholder={tx("Choose…")} searchable value={doc} onChange={setDoc} w={260}
             data={docs.map((d) => ({ value: d.key, label: `${d.key} — ${d.title}` }))} data-testid="collection-doc" />

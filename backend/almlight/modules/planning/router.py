@@ -92,11 +92,19 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
             rows.append(it)
             planned_in[it.id] = target
     est_key, cap_key = sem.estimate_field, sem.capacity_field
+    owners: dict[uuid.UUID, Project] = {project.id: project}
+
+    def owner_of(it: Item) -> Project:
+        """The project whose metamodel gives the item its states (ADR-0041 decision 5): its own."""
+        if it.project_id not in owners:
+            owners[it.project_id] = db.get(Project, it.project_id) or project
+        return owners[it.project_id]
+
     by_category: dict[str, int] = defaultdict(int)
     done_ids: set[uuid.UUID] = set()
     est_total = est_done = 0.0
     for it in rows:
-        st = _state(project, it)
+        st = _state(owner_of(it), it)
         by_category[st.category if st else "none"] += 1
         est = _num(it.fields.get(est_key))
         est_total += est
@@ -148,8 +156,8 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
         plan_keys = dict(db.execute(select(Item.id, Item.key).where(Item.id.in_(scope_ids))).all())
         out["items"] = []
         for it in rows:
-            st = _state(project, it)
-            t = project.model.item_type(it.type_key)
+            st = _state(owner_of(it), it)
+            t = owner_of(it).model.item_type(it.type_key)
             out["items"].append({"key": it.key, "title": it.title, "type_key": it.type_key,
                                  "type_label": t.label if t else it.type_key, "state": st.label if st else it.state,
                                  "state_category": st.category if st else None, "state_color": st.color if st else None,
@@ -158,22 +166,22 @@ def plan_of(db: Session, project: Project, release: Item, *, with_items: bool,
                                  "plan": plan_keys.get(planned_in[it.id])})
         out["child_plans"] = [plan_of(db, project, child, with_items=False, tree=tree, verification=verification,
                                       viewer=viewer) for child in children]
-        out["burnup"] = _burnup(db, project, rows, start, due, today, est_key)
+        out["burnup"] = _burnup(db, owner_of, rows, start, due, today, est_key)
     return out
 
 
-def _burnup(db: Session, project: Project, rows: list[Item], start: date | None, due: date | None, today: date,
+def _burnup(db: Session, owner_of: Any, rows: list[Item], start: date | None, due: date | None, today: date,
             est_key: str) -> list[dict[str, Any]]:
     """Per day: items and estimate done (burn-up) and remaining (burn-down) from the plan start to today/due."""
     events = db.execute(
         select(WorkflowEvent.item_id, WorkflowEvent.to_state, WorkflowEvent.created_at)
         .where(WorkflowEvent.item_id.in_([i.id for i in rows])).order_by(WorkflowEvent.created_at)
     ).all() if rows else []
-    type_of = {i.id: i.type_key for i in rows}
+    item_of = {i.id: i for i in rows}
     est = {i.id: _num(i.fields.get(est_key)) for i in rows}
     reached: dict[uuid.UUID, date] = {}
     for iid, to_state, at in events:
-        if _done(project, type_of[iid], to_state):
+        if _done(owner_of(item_of[iid]), item_of[iid].type_key, to_state):
             reached.setdefault(iid, at.date())
         elif iid in reached:
             reached.pop(iid)
@@ -380,27 +388,58 @@ def _fixed(db: Session, project: Project, ids: dict[uuid.UUID, Item], dated: dic
     return fixed
 
 
+def _predecessors_first(moved: dict[str, tuple[date, date]], live: list[sched.Dep]) -> list[str]:
+    """The moved items so that every item comes after the moved items it depends on (the order of ``moved`` otherwise);
+    items in a cycle keep their place at the end."""
+    waiting = {k: {d.pred for d in live if d.succ == k and d.pred in moved and d.pred != k} for k in moved}
+    order: list[str] = []
+    while waiting:
+        ready = [k for k, preds in waiting.items() if not preds]
+        if not ready:
+            ready = list(waiting)  # a cycle: the dependency check forbids it, but never loop on bad data
+        for k in ready:
+            order.append(k)
+            del waiting[k]
+        for preds in waiting.values():
+            preds.difference_update(ready)
+    return order
+
+
 def _apply_moves(db: Session, project: Project, user: User, ids: dict[uuid.UUID, Item],
                  dated: dict[str, dict[str, Any]], old: dict[str, tuple[date, date]],
-                 moved: dict[str, tuple[date, date]], note: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Save each move as an ordinary item change (own savepoint); a refused move keeps the old dates."""
+                 moved: dict[str, tuple[date, date]], note: str, live: list[sched.Dep] | None = None
+                 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Save each move as an ordinary item change (own savepoint); a refused move keeps the old dates, and so do the
+    items that were only moved because of it (its successors, and theirs): a shift that rests on a predecessor that did
+    not move is not saved. Predecessors are saved first, so that nothing has to be taken back."""
     by_key = {i.key: i for i in ids.values()}
     results, summary = [], {"ok": 0, "skipped": 0}
-    for k, (start, due) in moved.items():
+    held_back: dict[str, str] = {}  # key -> the key of the item whose refusal keeps it where it is
+    for k in _predecessors_first(moved, live or []):
+        start, due = moved[k]
         r, it = dated[k], by_key[k]
         with_start = r["_has_start"] or r["kind"] == "task"
         fields = {"due_date": due.isoformat()}
         if with_start:
             fields["start_date"] = start.isoformat()
-        sp = db.begin_nested()
-        try:
-            items_svc.update_item(db, project, user, it, items_svc.ContentChange(fields=fields), change_note=note)
-            sp.commit()
-            status, message = "ok", None
-        except DomainError as exc:
-            sp.rollback()
-            status, message = "skipped", exc.message
+        cause = held_back.get(k)
+        if cause is None:
+            sp = db.begin_nested()
+            try:
+                items_svc.update_item(db, project, user, it, items_svc.ContentChange(fields=fields), change_note=note)
+                sp.commit()
+                status, message = "ok", None
+            except DomainError as exc:
+                sp.rollback()
+                status, message = "skipped", exc.message
+                cause = k
+        else:
+            status, message = "skipped", f"{cause} could not be moved, so {k} stays where it is"
+        if status == "skipped":
             r["_start"], r["_due"] = old[k]
+            for d in live or []:  # whatever depends on this item keeps its dates too
+                if d.pred == k and d.succ in moved:
+                    held_back.setdefault(d.succ, cause or k)
         summary[status] += 1
         o_start, o_due = old[k]
         results.append({"key": k, "title": r["title"], "status": status, "message": message,
@@ -436,7 +475,7 @@ def auto_schedule(project_key: str, body: ScheduleIn, user: User = Depends(curre
     old = {k: (r["_start"], r["_due"]) for k, r in dated.items()}
     moved = sched.forward(dated, live, set(dated) - set(fixed), body.mode)
     results, summary = _apply_moves(db, project, user, ids, dated, old, moved,
-                                    f"Scheduled from dependencies ({body.mode})")
+                                    f"Scheduled from dependencies ({body.mode})", live)
     remaining = _remaining(dated, live, fixed)
     if body.dry_run:
         db.rollback()
@@ -570,7 +609,7 @@ def level_resources(project_key: str, body: LevelIn, user: User = Depends(curren
     sched.slack(dated, live, _deadlines(dated))
     old = {k: (r["_start"], r["_due"]) for k, r in dated.items()}
     moved, load = sched.level(dated, live, set(dated) - set(fixed), owner, hours, per_day, today)
-    results, summary = _apply_moves(db, project, user, ids, dated, old, moved, "Resource levelling")
+    results, summary = _apply_moves(db, project, user, ids, dated, old, moved, "Resource levelling", live)
     users = UserDirectory(db)
     overloads = []
     horizon = max([d for u in load.values() for d in u] or [today])

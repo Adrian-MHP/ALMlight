@@ -173,6 +173,7 @@ class SysmlSettingsIn(BaseModel):
     project_id: str | None = Field(default=None, max_length=100)
     token: str | None = Field(default=None, max_length=1000)
     clear_token: bool = False
+    link_template: str | None = Field(default=None, max_length=500)  # element link; empty = the API's own address
 
 
 class SysmlImportIn(BaseModel):
@@ -191,7 +192,8 @@ def _sysml_out(s: IntegrationSetting | None) -> dict[str, Any]:
     if s is None:
         return {"configured": False}
     return {"configured": True, "base_url": s.settings.get("base_url"), "project_id": s.settings.get("project_id"),
-            "project_name": s.settings.get("project_name"), "has_token": bool(s.secret)}
+            "project_name": s.settings.get("project_name"), "has_token": bool(s.secret),
+            "link_template": s.settings.get("link_template"), "default_link": sysml.DEFAULT_LINK}
 
 
 @router.get("/projects/{project_key}/connectors/sysml/settings", summary="SysML v2 server of the project")
@@ -207,22 +209,34 @@ def sysml_configure(project_key: str, body: SysmlSettingsIn, user: User = Depend
     project = get_project(db, project_key, user, "manager")
     base = sysml.check_base(body.base_url)
     s = _sysml_setting(db, project)
-    token = body.token or (secretbox.unseal(s.secret) if s and s.secret and not body.clear_token else None)
+    # a stored token belongs to the server it was entered for: a new address needs a new token, otherwise whoever
+    # may change the address could send the token to a server of their choice
+    moved = s is not None and s.settings.get("base_url") != base
+    token = body.token or (secretbox.unseal(s.secret) if s and s.secret and not body.clear_token and not moved
+                           else None)
     names = {p["id"]: p["name"] for p in sysml.list_projects(base, token)}
     if body.project_id and body.project_id not in names:
         raise ValidationFailed("The SysML v2 project does not exist on the server")
-    settings = {"base_url": base, "project_id": body.project_id, "project_name": names.get(body.project_id or "")}
+    template = (sysml.check_link_template(body.link_template) if "link_template" in body.model_fields_set
+                else (s.settings.get("link_template") if s else None))
+    settings = {"base_url": base, "project_id": body.project_id, "project_name": names.get(body.project_id or ""),
+                "link_template": template}
+    had_token = bool(s and s.secret)
     if s is None:
         s = IntegrationSetting(project_id=project.id, system="sysml", enabled=True, secret="", settings=settings)
         db.add(s)
     s.settings = settings
     if body.token:
         s.secret = secretbox.seal(body.token)
-    elif body.clear_token:
+    elif body.clear_token or moved:
         s.secret = ""
     audit.record(db, actor=user, action="connector.configured", entity_type="project", entity_id=project.id,
                  project_id=project.id, summary=f"Configured SysML v2 server {base} for {project.key}",
-                 details={"base_url": base, "project": settings["project_name"]})
+                 details={"base_url": base, "project": settings["project_name"],
+                          # what happened to the token, never the token
+                          "token_changed": bool(body.token),
+                          "token_cleared": bool(body.clear_token and had_token and not body.token),
+                          "token_dropped_on_move": bool(moved and had_token and not body.token)})
     db.commit()
     return {**_sysml_out(s), "projects": [{"id": k, "name": v} for k, v in names.items()]}
 
@@ -237,8 +251,9 @@ def sysml_import(project_key: str, body: SysmlImportIn, user: User = Depends(cur
     if s is None or not s.settings.get("project_id"):
         raise ValidationFailed("Configure the SysML v2 server and project first")
     base, pid = s.settings["base_url"], s.settings["project_id"]
-    elements, name, _ = sysml.fetch(base, pid, secretbox.unseal(s.secret) if s.secret else None, body.refresh)
-    model = sysml.to_model(elements, base, pid, name)
+    elements, name, commit = sysml.fetch(base, pid, secretbox.unseal(s.secret) if s.secret else None, body.refresh,
+                                          owner=str(project.id))
+    model = sysml.to_model(elements, base, pid, name, commit=commit, link_template=s.settings.get("link_template"))
     if not body.dry_run:
         flush_project(project.id)
     result = pipeline.run_import(db, project, user, model, sysml.suggestion(project, model), mapping=body.mapping,

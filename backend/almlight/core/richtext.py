@@ -26,6 +26,12 @@ from typing import Any
 IMAGE_PREFIX = "/api/v1/images/"
 IMAGE_SRC = re.compile(r"^/api/v1/images/([0-9a-f]{64})$")
 MAX_HTML = 2_000_000
+# Largest column / row span a table cell may keep. These are the limits of what the Word writer can build: python-docx
+# merges a vertical span by recursing once per row (``_grow_to``), so a span the sanitiser accepted but the writer
+# could not build aborted the whole export. ``rich_render`` reads these two constants; do not raise them without
+# changing how it merges cells.
+MAX_COLSPAN = 100
+MAX_ROWSPAN = 100
 
 # Canonical nesting order of inline marks (outermost first).
 MARK_ORDER = ("link", "strong", "em", "u", "s", "sup", "sub", "code", "mark")
@@ -423,7 +429,8 @@ class _HtmlParser:
                             continue
                         cell = self._container(td, "cell")
                         cell.attrs = {"header": ttag == "th"}
-                        cs, rs = _int_attr(td.get("colspan"), 1, 100), _int_attr(td.get("rowspan"), 1, 1000)
+                        cs = _int_attr(td.get("colspan"), 1, MAX_COLSPAN)
+                        rs = _int_attr(td.get("rowspan"), 1, MAX_ROWSPAN)
                         if cs and cs > 1:
                             cell.attrs["colspan"] = cs
                         if rs and rs > 1:

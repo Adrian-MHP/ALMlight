@@ -4,6 +4,11 @@ Rules (same as the ReqIF import): every object keeps its source id as an externa
 the item with a new version only when the source changed. When the item was also edited in Ariadne since the last
 import, the source is *not* applied (reported as a conflict). Frozen items are reported, not changed. A dry run
 executes everything inside a savepoint and rolls it back, so the preview is exact.
+
+An object that is new to the pipeline is first compared with what the project already has (``find_matches``): when
+its human id (a requirement id) leads to exactly one item of the mapped type, that item is linked instead of a
+second one being created. The preview lists every such match; ambiguous or conflicting candidates are reported
+and never linked.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -100,9 +106,13 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
                                                     ExternalRef.kind == "element")).scalars():
         existing[ref.external_id] = (ref.item_id, ref)
     doc = _document(db, project, mapping.get("document"))
+    matches, match_report, match_warnings = find_matches(db, project, model, type_of,
+                                                         existing, match_sources(mapping.get("match")),
+                                                         match_differing(mapping.get("match")))
 
-    actions = {"created": 0, "updated": 0, "unchanged": 0, "conflicts": 0, "frozen": 0, "skipped": 0, "links": 0}
-    warnings: list[str] = list(model.warnings)
+    actions = {"created": 0, "updated": 0, "unchanged": 0, "conflicts": 0, "frozen": 0, "skipped": 0, "links": 0,
+               "matched": 0}
+    warnings: list[str] = [*model.warnings, *match_warnings]
     errors: list[str] = []
     item_of: dict[str, Item] = {}
     savepoint = db.begin_nested()
@@ -113,8 +123,11 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
                 actions["skipped"] += 1
                 continue
             try:
-                item = _upsert(db, project, actor, obj, type_key, existing.get(obj.ext_id), model.system, note,
-                               actions, warnings, doc)
+                if (match := matches.get(obj.ext_id)) is not None:
+                    item = _adopt(db, project, actor, match, model.system, actions, warnings)
+                else:
+                    item = _upsert(db, project, actor, obj, type_key, existing.get(obj.ext_id), model.system, note,
+                                   actions, warnings, doc)
                 if item is not None:
                     item_of[obj.ext_id] = item
             except DomainError as exc:
@@ -154,7 +167,187 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
         savepoint.rollback()
         raise
     return {"dry_run": dry_run, "applied": applied, "system": model.system, "source": model.source,
-            "analysis": analysis, "summary": actions, "warnings": warnings[:300], "errors": errors[:300]}
+            "analysis": analysis, "summary": actions, "matches": match_report[:500], "warnings": warnings[:300],
+            "errors": errors[:300]}
+
+
+# --- recognising items that already exist --------------------------------------------------------------------
+
+# Where an existing item can show the id of a source element, strongest first:
+#   id_field     the item's own field that the connector's ``id`` attribute maps to (the project's requirement id)
+#   reqif        the ReqIF identifier the ReqIF import stored as external reference (system reqif, spec_object)
+#   reqif_ident  the title of that reference: the ReqIF "ID" attribute, or the long name when the file had none
+#   key          the item key (SYS-12)
+# Only the first two are on by default. The other two can collide with a customer's own numbering or naming, so
+# someone has to switch them on after reading the preview.
+MATCH_SOURCES = ("id_field", "reqif", "reqif_ident", "key")
+MATCH_DEFAULT = ("id_field", "reqif")
+MATCH_USAGE = 'match must be "off" or {"by": ["id_field", "reqif", "reqif_ident", "key"], "differing": true}'
+
+
+@dataclass
+class Match:
+    obj: ExtObject
+    item: Item
+    by: str
+
+
+def match_sources(spec: Any) -> tuple[str, ...]:
+    """What the mapping says about recognising existing items: absent = the defaults, ``"off"`` = never,
+    ``{"by": [...]}`` = exactly these sources (``MATCH_SOURCES``)."""
+    if spec is None or spec is True:
+        return MATCH_DEFAULT
+    if spec is False or spec == "off":
+        return ()
+    by = spec.get("by", list(MATCH_DEFAULT)) if isinstance(spec, dict) else None
+    if (not isinstance(by, list) or not all(isinstance(b, str) for b in by)
+            or set(spec) - {"by", "differing"} or not isinstance(spec.get("differing", False), bool)):
+        raise ValidationFailed(MATCH_USAGE)
+    for b in by:
+        if b not in MATCH_SOURCES:
+            raise ValidationFailed(f"Unknown match source '{b}'")
+    return tuple(b for b in MATCH_SOURCES if b in by)
+
+
+def match_differing(spec: Any) -> bool:
+    """``{"differing": true}``: link a matching item although its text is not the same as the source's. Off unless
+    asked for: an id alone (short names are only unique inside a namespace) is not enough to take an item over."""
+    return isinstance(spec, dict) and spec.get("differing") is True
+
+
+def _chunks(values: list[str], n: int = 500) -> list[list[str]]:
+    return [values[i:i + n] for i in range(0, len(values), n)]
+
+
+def find_matches(db: Session, project: Project, model: ExtModel, type_of: dict[str, str | None],
+                 existing: dict[str, tuple[uuid.UUID, ExternalRef | None]], sources: tuple[str, ...],
+                 differing: bool = False) -> tuple[dict[str, Match], list[dict[str, Any]], list[str]]:
+    """Which not yet imported objects are the item the project already has — never a guess.
+
+    An object is matched when its source id (``match_id``) leads to exactly one live item through the chosen
+    sources, that item has the type the object is mapped to, its text is the same as the object's (unless
+    ``differing`` is asked for), no other element of this source is linked to it, and no other object of this import
+    leads to it either. Everything else stays unmatched (and is reported when a candidate existed), so an unrelated
+    item is never taken over. Nothing is written here; the caller links the
+    matches inside the import, so a preview shows them and rolls them back.
+    """
+    label = LABELS.get(model.system, model.system)
+    warnings: list[str] = []
+    wanted: dict[str, list[ExtObject]] = {}
+    for obj in model.objects:
+        if obj.match_id and type_of.get(obj.kind) and obj.ext_id not in existing:
+            wanted.setdefault(obj.match_id, []).append(obj)
+    if not sources or not wanted:
+        return {}, [], warnings
+    found: dict[str, dict[uuid.UUID, tuple[Item, set[str]]]] = {i: {} for i in wanted}
+
+    def add(match_id: str, item: Item, by: str) -> None:
+        found[match_id].setdefault(item.id, (item, set()))[1].add(by)
+
+    live = (Item.project_id == project.id, Item.deleted_at.is_(None))
+    ids = sorted(wanted)
+    for chunk in _chunks(ids):
+        if "key" in sources:
+            for item in db.execute(select(Item).where(*live, Item.key.in_(chunk))).scalars():
+                add(item.key, item, "key")
+        for source, column in (("reqif", ExternalRef.external_id), ("reqif_ident", ExternalRef.title)):
+            if source in sources:
+                rows = db.execute(select(Item, column).join(ExternalRef, ExternalRef.item_id == Item.id)
+                                  .where(*live, ExternalRef.system == "reqif", ExternalRef.kind == "spec_object",
+                                         column.in_(chunk)))
+                for item, value in rows:
+                    add(value, item, source)
+    if "id_field" in sources:
+        id_field_of = {t: _target_fields(project, t).get(norm("id")) for t in {t for t in type_of.values() if t}}
+        by_type: dict[tuple[str, str], list[str]] = {}
+        for match_id, objs in wanted.items():
+            for obj in objs:
+                type_key = type_of[obj.kind]
+                if type_key and (field_key := id_field_of.get(type_key)):
+                    by_type.setdefault((type_key, field_key), []).append(match_id)
+        for (type_key, field_key), values in by_type.items():
+            for chunk in _chunks(sorted(set(values))):
+                value = Item.fields[field_key].astext
+                for item, val in db.execute(select(Item, value).where(*live, Item.type_key == type_key,
+                                                                      value.in_(chunk))):
+                    add(val, item, "id_field")
+    linked = {iid for iid, ref in existing.values() if ref is not None}  # items that are some element already
+    claims: dict[uuid.UUID, list[Match]] = {}
+    for match_id, candidates in found.items():
+        objs = wanted[match_id]
+        if not candidates:
+            continue
+        if len(objs) > 1:
+            warnings.append(f"{match_id} is the id of {len(objs)} elements of {label}; not matched to an existing item")
+            continue
+        obj = objs[0]
+        wanted_type = type_of[obj.kind]
+        # only items of the mapped type count: a stale reference on an item of another type is no competitor
+        fitting = {iid: c for iid, c in candidates.items() if c[0].type_key == wanted_type}
+        for other, _ in (c for iid, c in candidates.items() if iid not in fitting):
+            warnings.append(f"{match_id} fits {other.key}, but that is a {other.type_key} and {obj.kind} is mapped to "
+                            f"{wanted_type}; not matched")
+        if not fitting:
+            continue
+        if len(fitting) > 1:
+            keys = ", ".join(sorted(item.key for item, _ in fitting.values()))
+            warnings.append(f"{match_id} fits several items ({keys}); not matched")
+            continue
+        item, by = next(iter(fitting.values()))
+        if item.id in linked:
+            warnings.append(f"{match_id} fits {item.key}, which is already linked to another element of {label}; "
+                            "not matched")
+        elif not differing and _differs(item, obj):
+            warnings.append(f"{match_id} fits {item.key}, but its text is not the same as in {label}; not linked "
+                            "unless you choose to link items whose text differs")
+        else:
+            claims.setdefault(item.id, []).append(Match(obj, item, "+".join(s for s in MATCH_SOURCES if s in by)))
+    matches: dict[str, Match] = {}
+    report: list[dict[str, Any]] = []
+    for contenders in claims.values():
+        if len(contenders) > 1:
+            ids_ = ", ".join(sorted(c.obj.match_id or "" for c in contenders))
+            warnings.append(f"{contenders[0].item.key} fits several ids of {label} ({ids_}); not matched")
+            continue
+        m = contenders[0]
+        matches[m.obj.ext_id] = m
+    for obj in model.objects:  # report in the order of the source
+        if (m := matches.get(obj.ext_id)) is not None:
+            report.append({"element": obj.ext_id, "name": obj.name[:200], "id": obj.match_id, "item": m.item.key,
+                           "title": m.item.title[:200], "by": m.by, "differs": _differs(m.item, obj)})
+    return matches, report, warnings
+
+
+def _adopt(db: Session, project: Project, actor: User, match: Match, system: str, actions: dict[str, int],
+           warnings: list[str]) -> Item:
+    """Link an item the project already has to its element — the item itself is not changed.
+
+    Nothing says which side is right when the two texts differ, so the item keeps its text (the preview names it).
+    From the link on the usual rules apply: a later change in the source updates the item when nobody edited it
+    meanwhile, and is reported as a conflict when somebody did.
+    """
+    item, obj = match.item, match.obj
+    if _differs(item, obj):
+        warnings.append(f"{item.key} was matched with {obj.match_id} by {match.by}, but its text differs from the "
+                        "source; the item is kept as it is")
+    _remember(db, project, actor, item, system, obj,
+              {"kind": obj.kind, "hash": obj.digest(), "path": " / ".join(obj.path), "version": item.version_no,
+               "matched_by": match.by, "matched_id": obj.match_id}, None)
+    actions["matched"] += 1
+    return item
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _differs(item: Item, obj: ExtObject) -> bool:
+    """True unless item and source have the same, non-empty text (whitespace and markup ignored). An id that no
+    text confirms is a weaker reason to link than one that does, so it is not acted on by itself."""
+    if not (obj.text or "").strip():
+        return True
+    theirs = _plain(richtext.to_text(richtext.canonical(obj.text) if obj.html else richtext.plain_to_html(obj.text)))
+    return not theirs or theirs != _plain(richtext.to_text(item.description or ""))
 
 
 def _document(db: Session, project: Project, spec: Any) -> Item | None:
@@ -204,6 +397,8 @@ def _upsert(db: Session, project: Project, actor: User, obj: ExtObject, type_key
             actions["skipped"] += 1
             return None
         if ref is not None and ref.data.get("hash") == digest:
+            if ref.url != obj.url:  # the address is not part of the change hash: a new link template still arrives
+                ref.url = obj.url
             actions["unchanged"] += 1
             return item
         if ref is not None and ref.data.get("version") not in (None, item.version_no):

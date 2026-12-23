@@ -238,8 +238,12 @@ def _documents(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     key = _str(args, "key")
     document_types = [t.key for t in ctx.project.model.item_types if t.document]
     if not key:
+        if not document_types:
+            # an empty type filter means "any type" to the query — a model without documents has none, not all items
+            return {"documents": [], "note": "This information model has no document type, so there are no documents. "
+                                             "Use search_items to find requirements and other items."}
         rows = items_svc.query_items(ctx.db, ctx.project, items_svc.ItemQuery(
-            types=document_types or None, limit=MAX_ROWS, sort="key"))[0]
+            types=document_types, limit=MAX_ROWS, sort="key"))[0]
         return {"documents": [_item_row(ctx, i) for i in rows]}
     root = _item(ctx, key)
     if root.type_key not in document_types:

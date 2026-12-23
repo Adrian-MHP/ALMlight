@@ -779,6 +779,68 @@ def test_a_case_in_two_runs_counts_once_and_a_planned_case_without_a_run_is_not_
     assert block["runs"]["total"] == 2
 
 
+def test_a_case_planned_into_two_unrelated_releases_is_rolled_up_in_each_by_its_own_runs_only(project, admin):
+    one, two = release(admin, "Release 1.0"), release(admin, "Release 2.0")  # siblings: neither is part of the other
+    f, g, h, k = case(admin, "F"), case(admin, "G"), case(admin, "H"), case(admin, "K")
+    for rel in (one, two):
+        plan_into(admin, f, rel)  # F is planned into both releases itself
+    plan_into(admin, k, one)  # K only into the first, and never run
+    a = run_of(admin, "R1 run", {f["key"]: "passed", g["key"]: "passed"}, plan=one)
+    b = run_of(admin, "R2 run", {f["key"]: "failed", h["key"]: "passed"}, plan=two)
+    r1, r2 = plan_of(admin, one)["verification"], plan_of(admin, two)["verification"]
+    # release 1.0: F and G passed, K is planned and not run
+    assert r1["cases"] == {"total": 3, "passed": 2, "failed": 0, "retest": 0, "not_run": 1, "executed": 2,
+                           "pct_passed": 67}
+    assert r1["status"] == "not_run" and r1["runs"]["total"] == 1
+    # release 2.0: F failed there although it passed in 1.0, H passed; K and G do not exist in this release
+    assert r2["cases"] == {"total": 2, "passed": 1, "failed": 1, "retest": 0, "not_run": 0, "executed": 2,
+                           "pct_passed": 50}
+    assert r2["status"] == "failed" and r2["runs"]["total"] == 1
+    assert [r["key"] for r in plan_of(admin, one)["verification"]["run_rows"]] == [a["key"]]
+    assert [r["key"] for r in plan_of(admin, two)["verification"]["run_rows"]] == [b["key"]]
+    assert [x["key"] for x in plan_of(admin, two)["verification"]["failing"]] == [f["key"]]
+    assert plan_of(admin, one)["verification"]["failing"] == []  # 1.0 is not dragged down by the failure in 2.0
+    # the history of F keeps both records apart and can be read per release
+    assert history(admin, f)["total"] == 2
+    assert [i["run"]["key"] for i in history(admin, f, f"?release={one['key']}")["items"]] == [a["key"]]
+    assert [i["result"] for i in history(admin, f, f"?release={two['key']}")["items"]] == ["failed"]
+    # negative: a release that only the other release's run covers shows nothing of it
+    three = release(admin, "Release 3.0")
+    assert plan_of(admin, three)["verification"]["cases"]["total"] == 0
+    assert plan_of(admin, three)["verification"]["status"] == "none"
+
+
+def test_two_runs_in_the_same_release_with_the_same_case_keep_a_record_each_and_the_release_counts_it_once(
+        project, admin):
+    rel, other = release(admin, "Release 1.0"), release(admin, "Release 2.0")
+    f, g = case(admin, "F"), case(admin, "G")
+    first = run_of(admin, "First run", {f["key"]: "failed", g["key"]: "passed"}, plan=rel)
+    second = run_of(admin, "Second run", {f["key"]: "passed"}, plan=rel)  # the re-test of F, in the same release node
+    # each run has its own record of F, with its own result, and the runs do not touch each other
+    (rec_first,) = [r for r in records(admin, first) if r["test_case"] == f["key"]]
+    (rec_second,) = records(admin, second)
+    assert rec_first["id"] != rec_second["id"] and (rec_first["result"], rec_second["result"]) == ("failed", "passed")
+    assert rec_first["comment"] == "failed in First run" and rec_second["comment"] == "passed in Second run"
+    assert len(records(admin, first)) == 2 and len(records(admin, second)) == 1
+    # the case was executed twice in this release, so its history there has both records
+    assert {i["run"]["key"]: i["result"] for i in history(admin, f, f"?release={rel['key']}")["items"]} == {
+        first["key"]: "failed", second["key"]: "passed"}
+    # the release counts F once and takes the latest executed result: the re-test passed
+    block = plan_of(admin, rel)["verification"]
+    assert block["cases"] == {"total": 2, "passed": 2, "failed": 0, "retest": 0, "not_run": 0, "executed": 2,
+                              "pct_passed": 100}
+    assert block["status"] == "passed" and block["runs"]["total"] == 2
+    assert {r["key"] for r in plan_of(admin, rel)["verification"]["run_rows"]} == {first["key"], second["key"]}
+    # negative: the order decides, not the number of passes — a failure after a pass makes the release fail
+    third = run_of(admin, "Third run", {f["key"]: "failed"}, plan=rel)
+    block = plan_of(admin, rel)["verification"]
+    assert block["status"] == "failed" and block["cases"]["total"] == 2 and block["cases"]["failed"] == 1
+    assert block["cases"]["passed"] == 1 and block["runs"]["total"] == 3
+    assert history(admin, f, f"?release={rel['key']}")["total"] == 3 and third["key"]
+    # and a release that has none of these runs is untouched
+    assert plan_of(admin, other)["verification"]["status"] == "none"
+
+
 def test_blocked_counts_as_failed_skipped_as_not_run_and_an_edited_case_reads_retest(project, admin):
     rel, s1, _ = tree(admin)
     a, b, c_ = case(admin, "A"), case(admin, "B"), case(admin, "C")

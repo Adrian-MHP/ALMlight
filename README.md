@@ -113,7 +113,9 @@ ALMlight.)*
   commits, diffs, files and branches; GitHub pull requests; a branch per item in one click.
 - **Connectors**: Enterprise Architect (import `.qea`/XMI with mapping and GUID identity, export EA XMI, write back
   into the `.qea`), medini analyze (HARA with ISO 26262 ASIL and FMEA both ways, safety requirements via ReqIF) and
-  SysML v2 servers (SysON, Cameo) — every import previewed, repeatable, conflicts reported instead of overwritten.
+  SysML v2 servers (SysON, Cameo) — every import previewed, repeatable, conflicts reported instead of overwritten; a
+  SysML import links to a requirement the project already has instead of duplicating it, and reads paged servers
+  within a size and time budget.
 - **AI assistant**: a chat inside the project that answers from its data — which requirements have no test case,
   what a change would affect, a summary of the open change requests — and *proposes* changes (new items, edits,
   links, comments) that you apply or discard after seeing the exact preview. It reads with your permissions, and
@@ -274,7 +276,7 @@ calculator.
 | [Function orientation](docs/21-function-orientation.md) | Evidence reuse per configuration, functional chains and the shelf of function building blocks |
 | [Solution library](docs/22-solution-library.md) | The reusable building blocks for a customer demo: templates, views, demo datasets, the derivation playbook |
 | [Safety & security library](docs/23-safety-security-library.md) | Five process templates oriented to ISO 26262, ISO/SAE 21434, IEC 62443 and IEC 61508: chains, rating tables to calibrate, gap queries, limits |
-| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0042 |
+| [Architecture decisions](docs/adr/README.md) | ADR-0001 … ADR-0043 |
 
 ## Technology
 
@@ -291,15 +293,29 @@ docs/      concept, architecture, guides, ADRs
 ## Tests
 
 ```bash
-docker compose -f compose.test.yaml run --rm backend-tests                      # 987 API/unit tests
+docker compose -f compose.test.yaml run --rm backend-tests                      # 1059 API/unit tests
 docker compose -f compose.test.yaml up -d --build app && \
-docker compose -f compose.test.yaml run --rm e2e                                 # 146 browser E2E tests
+docker compose -f compose.test.yaml run --rm e2e                                 # 150 browser E2E tests
 docker compose -f compose.test.yaml down
 ```
 
 ## Status
 
-Version 0.13.1: **reports compute in the database** — KPI, chart and table widgets count, group, sort and cut with
+Version 0.14.0: **the SysML v2 connector recognises what the project already has and reads paged servers safely** — an
+import links an element to an existing requirement (found by its requirement id in the ID field or the ReqIF
+identifier) instead of creating a second item, but only when the match is unambiguous, the item has the mapped type
+and **its text agrees** with the element's; otherwise the preview warns and the element becomes a new item, and an
+opt-in lets items with a different text be linked as well. Every match is listed in the preview before anything is
+written. Collections are read page by page as the Systems Modeling API specifies, the next-page address must stay on
+the configured server, and one read has a budget (256 MB, 500,000 records, 30 minutes); the model cache is kept per
+Ariadne project and token, and the element link of the Development tab can be set. **Security fix:** a stored bearer
+token was reused after a manager changed the server address, which let the token be sent to a server of the manager's
+choice; it is now dropped when the address changes, and setting, clearing and dropping a token is audited. Also fixed:
+in an information model without a document type the assistant's `documents` tool, the collection picker and the
+compare dialog offered every item as a document. The connector is tested over HTTP against a stub that serves a
+recording of SysON, not against a real Cameo
+([guide](docs/17-code-and-connectors.md#174-sysml-v2-api), [ADR-0043](docs/adr/0043-connectors-recognise-existing-items-and-read-paged-servers.md));
+no database migration. Version 0.13.1: **reports compute in the database** — KPI, chart and table widgets count, group, sort and cut with
 SQL instead of loading every matching item with its rich text. Measured on a project of 15,559 imported test reports:
 a report of 17 widgets went from 31 s to 0.6 s, and six reports opened at once take 0.9 s with the app at 183 MB,
 where before two at once exhausted its memory and restarted it. Variant-filtered

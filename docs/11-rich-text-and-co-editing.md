@@ -39,8 +39,15 @@ therefore always has the same stored form, and every output format reads the sam
 | Format | Rich text |
 |---|---|
 | REST API | `description` accepts HTML (sanitised) or Markdown/plain text (converted); responses return canonical HTML |
-| Word export / round trip | Paragraphs, headings (styles `ALM Heading n`, not in the table of contents), marks, links, item references, lists with restarted numbering, quotes, code, rules, images and tables with merged cells. The round trip reads all of it back: unchanged text is never a change |
+| Word export / round trip | Paragraphs, headings (styles `ALM Heading n`, not in the table of contents), marks, links, item references, lists with restarted numbering, quotes, code, rules, images and tables with merged cells. The round trip reads all of it back: unchanged text is never a change. Code, tables, rules and quotations inside a list item, and any block inside a quotation, sit in a content control (`alm:li:<level>`, `alm:quote`) so that they return to where they were; code keeps its indentation and tabs; a line break or item reference inside a link stays in the link |
 | PDF export | Same content with fonts, lists, tables (spans, header shading) and images |
+
+Export limits, because a stored text must not be able to make an export fail or allocate without bound: lists nest
+nine levels in Word (Word's own limit; a tenth level joins the ninth), a table cell spans at most 100 columns and
+100 rows (the sanitiser drops larger spans), and a table in Word or PDF has at most 10 000 grid cells in 100
+columns. A table whose spans would exceed that is exported without spans; one that is still larger is cut to the rows
+and columns that fit and says so (`[table too large for export: truncated]`). A row span stops at the last row of the
+table, as in HTML.
 | ReqIF | XHTML with formatting, lists, tables, links; images as `xhtml:object` in a `.reqifz` archive. Import reads `.reqifz` images (also the PNG fallbacks DOORS writes) |
 | Excel / CSV | Markdown in the description cell; a cell that was not edited leaves the rich text untouched |
 | Project archive | Format 2 stores HTML and lists the referenced images; format-1 archives (Markdown) are converted on import |

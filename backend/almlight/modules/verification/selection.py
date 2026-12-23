@@ -406,10 +406,12 @@ def resolve(db: Session, project: Project, run: Item | None, src: SelectionIn, u
     return res
 
 
-def ensure_capacity(db: Session, run: Item, new: int) -> None:
-    """A run holds at most ``MAX_RECORDS`` test cases: refuse an addition that would exceed it (422)."""
+def ensure_capacity(db: Session, run: Item | None, new: int) -> None:
+    """A run holds at most ``MAX_RECORDS`` test cases: refuse an addition that would exceed it (422). ``run`` None: a
+    run that does not exist yet."""
     if new:
-        have = db.execute(select(func.count()).select_from(TestRecord).where(TestRecord.run_id == run.id)).scalar_one()
+        have = 0 if run is None else db.execute(
+            select(func.count()).select_from(TestRecord).where(TestRecord.run_id == run.id)).scalar_one()
         if have + new > MAX_RECORDS:
             raise ValidationFailed(f"A test run can hold at most {MAX_RECORDS} test cases")
 

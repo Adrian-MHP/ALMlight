@@ -45,7 +45,9 @@ export function CompareDialog({ docKey, opened, onClose }: { docKey: string; ope
   const [rWhich, setRWhich] = useState("same");
   const [rDoc, setRDoc] = useState<string | null>(null);
   const [rProject, setRProject] = useState("");
-  const docs = useItems(key, { type: model.documentTypes.map((t) => t.key), limit: 200 }).data?.items ?? [];
+  // no document type means no documents: without the guard an empty `type` list is dropped and every item is offered
+  const docTypes = model.documentTypes.map((t) => t.key);
+  const docs = useItems(key, { type: docTypes, limit: 200 }, docTypes.length > 0).data?.items ?? [];
   const rightDoc = rWhich === "same" ? docKey : rDoc;
   const ready = (lMode === "live" || (lMode === "baseline" && lBl) || (lMode === "at" && lAt)) &&
     (rMode === "live" || (rMode === "baseline" && rBl) || (rMode === "at" && rAt)) && !!rightDoc;

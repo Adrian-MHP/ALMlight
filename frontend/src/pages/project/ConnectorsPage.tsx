@@ -93,11 +93,14 @@ function SysmlCard({ onImport }: { onImport: () => void }) {
   const settings = useQuery<SysmlSettings>({ queryKey: pk(key, "sysml"), queryFn: () => api.get(`/projects/${key}/connectors/sysml/settings`) }).data;
   const [base, setBase] = useState<string | null>(null);
   const [token, setToken] = useState("");
+  const [link, setLink] = useState<string | null>(null);
   const [projects, setProjects] = useState<{ id: string; name: string }[] | null>(null);
   const save = useProjectMutation(key, (v: { project_id?: string | null }) => api.put<SysmlSettings & { projects: { id: string; name: string }[] }>(
-    `/projects/${key}/connectors/sysml/settings`, { base_url: base ?? settings?.base_url ?? "", token: token || null, ...v }), {
+    `/projects/${key}/connectors/sysml/settings`, {
+      base_url: base ?? settings?.base_url ?? "", token: token || null, ...(link !== null ? { link_template: link } : {}), ...v,
+    }), {
     success: (r) => r.project_name ? tx("SysML v2 project {name} connected", { name: r.project_name }) : tx("Server reached: {n} project(s)", { n: r.projects.length }),
-    onSuccess: (r) => { setProjects(r.projects); setToken(""); qc.invalidateQueries({ queryKey: pk(key, "sysml") }); },
+    onSuccess: (r) => { setProjects(r.projects); setToken(""); setLink(null); qc.invalidateQueries({ queryKey: pk(key, "sysml") }); },
   });
   const url = base ?? settings?.base_url ?? "http://host.docker.internal:8080";
   return (
@@ -117,6 +120,9 @@ function SysmlCard({ onImport }: { onImport: () => void }) {
             <PasswordInput size="xs" label={tx("Token (optional)")} value={token} onChange={(e) => setToken(e.currentTarget.value)} w={160} {...NO_FILL} autoComplete="new-password" />
             <Button size="xs" variant="default" onClick={() => save.mutate({})} loading={save.isPending} data-testid="sysml-connect">{tx("Connect")}</Button>
           </Group>
+          <TextInput size="xs" label={tx("Link to an element (optional)")} value={link ?? settings?.link_template ?? ""} onChange={(e) => setLink(e.currentTarget.value)}
+            placeholder={settings?.default_link} data-testid="sysml-link" {...NO_FILL}
+            description={tx("Where the Development tab of an imported item points. Placeholders: {base}, {project}, {commit}, {element}. Empty: the API address of the element.")} />
           {projects && (
             <Select size="xs" label={tx("Project")} data={projects.map((p) => ({ value: p.id, label: p.name }))} value={settings?.project_id ?? null}
               onChange={(v) => v && save.mutate({ project_id: v })} data-testid="sysml-project" placeholder={tx("Choose the model project")} />
@@ -128,6 +134,14 @@ function SysmlCard({ onImport }: { onImport: () => void }) {
 }
 
 const SKIP = "skip";
+type MatchMode = "ids" | "all" | "off";
+/** What the server is told to recognise existing items by; the item key and the ReqIF ID attribute only on request. */
+const MATCH_BY: Record<Exclude<MatchMode, "off">, { by: string[] }> = {
+  ids: { by: ["id_field", "reqif"] }, all: { by: ["id_field", "reqif", "reqif_ident", "key"] },
+};
+const matchSource = (b: string): string => (
+  { id_field: tx("ID field"), reqif: tx("ReqIF identifier"), reqif_ident: tx("ReqIF ID attribute"), key: tx("Item key") } as Record<string, string>
+)[b] ?? b;
 
 /** Upload (or fetch), analyse, map source kinds onto item and link types, preview, import. */
 function ImportWizard({ wizard, onClose }: { wizard: Wizard; onClose: () => void }) {
@@ -136,16 +150,23 @@ function ImportWizard({ wizard, onClose }: { wizard: Wizard; onClose: () => void
   const [file, setFile] = useState<File | null>(null);
   const [doc, setDoc] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(false);
+  const [match, setMatch] = useState<MatchMode>("ids");
+  const [differing, setDiffering] = useState(false);
   const [types, setTypes] = useState<Record<string, string>>({});
   const [relations, setRelations] = useState<Record<string, string>>({});
   const [result, setResult] = useState<ConnectorResult | null>(null);
   const [busy, setBusy] = useState<"preview" | "import" | null>(null);
   const needsFile = wizard.system !== "sysml";
   const docTypes = model.config.item_types.filter((t) => t.document).map((t) => t.key);
+  const mapping = { types, relations, ...(doc ? { document: doc } : {}), ...(wizard.system === "sysml" ? { match: match === "off" ? "off" : { ...MATCH_BY[match], ...(differing ? { differing: true } : {}) } } : {}) };
+  // what the preview on screen was made with: an import may only apply exactly that (a changed mapping, matching
+  // option or "read again" would otherwise import something nobody has seen)
+  const settings = JSON.stringify([mapping, refresh]);
+  const [previewedWith, setPreviewedWith] = useState<string | null>(null);
+  const stale = result !== null && previewedWith !== settings;
   async function run(dryRun: boolean) {
     setBusy(dryRun ? "preview" : "import");
     try {
-      const mapping = { types, relations, ...(doc ? { document: doc } : {}) };
       let r: ConnectorResult;
       if (wizard.system === "sysml") {
         r = await api.post<ConnectorResult>(`/projects/${key}/connectors/sysml/import`, { mapping, dry_run: dryRun, refresh });
@@ -158,8 +179,10 @@ function ImportWizard({ wizard, onClose }: { wizard: Wizard; onClose: () => void
         r = await api.upload<ConnectorResult>(`/projects/${key}/connectors/${wizard.system}/import`, form);
       }
       setResult(r);
+      if (dryRun) setPreviewedWith(settings);
       if (!dryRun && r.applied) {
-        notifications.show({ color: "teal", message: tx("Imported: {created} created, {updated} updated, {links} links", r.summary) });
+        notifications.show({ color: "teal", message: tx("Imported: {created} created, {updated} updated, {links} links", r.summary)
+          + (r.summary.matched ? tx(", {matched} linked to existing items", r.summary) : "") });
         qc.invalidateQueries({ queryKey: pk(key) });
         onClose();
       }
@@ -180,6 +203,19 @@ function ImportWizard({ wizard, onClose }: { wizard: Wizard; onClose: () => void
             onChange={(f) => { setFile(f); setResult(null); }} accept={wizard.system === "ea" ? ".qea,.qeax,.xmi,.xml,.eap,.eapx" : ".xlsx,.xlsm,.csv"} data-testid="conn-file" />
         )}
         {wizard.system === "sysml" && <Checkbox label={tx("Read the model again from the server (otherwise a copy of the last hour is used)")} checked={refresh} onChange={(e) => setRefresh(e.currentTarget.checked)} />}
+        {wizard.system === "sysml" && (
+          <Select label={tx("Items that exist already")} data={[
+            { value: "ids", label: tx("Link them by requirement id (ID field, ReqIF identifier)") },
+            { value: "all", label: tx("Also by ReqIF ID attribute and by item key") },
+            { value: "off", label: tx("Always create new items") },
+          ]} value={match} allowDeselect={false} onChange={(v) => setMatch((v as MatchMode) ?? "ids")} data-testid="conn-match" w={460}
+          description={tx("A matching item is linked and left as it is; the preview lists every match before anything is written.")} />
+        )}
+        {wizard.system === "sysml" && match !== "off" && (
+          <Checkbox label={tx("Also link when the text is not the same as in the model")} checked={differing} onChange={(e) => setDiffering(e.currentTarget.checked)}
+            description={tx("Otherwise an id alone does not link an item: the text must agree too, so a coincidence of ids cannot merge two different requirements.")}
+            data-testid="conn-match-differing" />
+        )}
         {wizard.system === "ea" && docTypes.length > 0 && (
           <ItemPicker label={tx("Put new requirements into document (optional)")} types={docTypes} value={doc} onChange={setDoc} w={420} testId="conn-doc"
             description={tx("Headings are created for the EA packages.")} />
@@ -217,17 +253,38 @@ function ImportWizard({ wizard, onClose }: { wizard: Wizard; onClose: () => void
                 </Table.Tbody>
               </Table>
             </>}
+            {(result.matches ?? []).length > 0 && <>
+              <Text fw={600} size="sm">{tx("Existing items that are linked instead of created again")}</Text>
+              <Table.ScrollContainer minWidth={600}>
+                <Table verticalSpacing={4} data-testid="conn-matches">
+                  <Table.Thead><Table.Tr><Table.Th w={110}>{tx("Id")}</Table.Th><Table.Th>{tx("In the source")}</Table.Th><Table.Th>{tx("Item in the project")}</Table.Th><Table.Th w={160}>{tx("Found by")}</Table.Th></Table.Tr></Table.Thead>
+                  <Table.Tbody>
+                    {result.matches.map((m) => (
+                      <Table.Tr key={m.element} data-testid={`match-${m.id}`}>
+                        <Table.Td><Text size="sm" fw={500}>{m.id}</Text></Table.Td>
+                        <Table.Td><Text size="sm" truncate maw={220}>{m.name}</Text></Table.Td>
+                        <Table.Td><Text size="sm" truncate maw={260}>{m.item} · {m.title}</Text>
+                          {m.differs && <Badge size="xs" color="orange" variant="light">{tx("text differs, item kept")}</Badge>}</Table.Td>
+                        <Table.Td><Text size="xs">{m.by.split("+").map(matchSource).join(" + ")}</Text></Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+            </>}
             <Alert color={result.errors.length ? "red" : "blue"} data-testid="conn-preview">
               <Text size="sm" fw={600}>{tx("Preview: {created} new, {updated} updated, {unchanged} unchanged, {links} links", result.summary)}
+                {result.summary.matched ? tx(", {matched} linked to existing items", result.summary) : ""}
                 {result.summary.conflicts ? tx(", {conflicts} conflict(s)", result.summary) : ""}{result.summary.frozen ? tx(", {frozen} frozen", result.summary) : ""}</Text>
               {[...result.errors, ...result.warnings].slice(0, 12).map((w, i) => <Text key={i} size="xs">{w}</Text>)}
             </Alert>
+            {stale && <Alert color="orange" data-testid="conn-stale">{tx("The settings changed after this preview. Preview again: only what the preview shows is imported.")}</Alert>}
           </>
         )}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>{tx("Cancel")}</Button>
           <Button variant={result ? "default" : "filled"} onClick={() => run(true)} disabled={needsFile && !file} loading={busy === "preview"} data-testid="conn-preview-run">{result ? tx("Preview again") : tx("Analyse")}</Button>
-          <Button onClick={() => run(false)} disabled={!result || result.errors.length > 0} loading={busy === "import"} data-testid="conn-apply">{tx("Import")}</Button>
+          <Button onClick={() => run(false)} disabled={!result || result.errors.length > 0 || stale} loading={busy === "import"} data-testid="conn-apply">{tx("Import")}</Button>
         </Group>
       </Stack>
     </Modal>

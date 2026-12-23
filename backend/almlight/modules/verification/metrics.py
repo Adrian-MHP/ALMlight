@@ -16,7 +16,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.lifecycle import state_def
 from almlight.modules.items.models import Item
 from almlight.modules.links.models import Link
-from almlight.modules.projects.access import Viewer
+from almlight.modules.projects.access import Viewer, may_read, project_keys
 from almlight.modules.projects.models import Project
 from almlight.modules.verification import service
 from almlight.modules.verification.models import RESULTS, TestRecord
@@ -117,21 +117,27 @@ def _defects(db: Session, project: Project, rows: list[tuple[TestRecord, Item]])
 def coverage(db: Session, project: Project, run: Item, rows: list[tuple[TestRecord, Item]],
              limit: int | None = MAX_COVERAGE_ROWS, *, viewer: Viewer) -> dict[str, Any]:
     """The verified targets (requirements …) of the run's test cases: the status in this run and the overall status
-    now (:func:`verification_status`, which reads current versions and links)."""
+    now (:func:`verification_status`, which reads current versions and links). A target of another project (a
+    cross-project ``verifies`` link) is listed with its ``project`` when ``viewer`` can read that project; otherwise it
+    is only counted (``hidden_targets``) and still makes its test case "with a verifies link"."""
     types = service._verification_link_types(project)
     live = [(r, tc) for r, tc in rows if tc.deleted_at is None]
     cases = {tc.id: tc for _, tc in live}
     result_of = {tc.id: r.result for r, tc in live}
     linked: dict[Any, tuple[Item, list[Item]]] = {}
     with_links: set[Any] = set()
+    hidden_targets: set[Any] = set()
     if types and cases:
         found = db.execute(
             select(Link.source_id, Item).join(Item, Item.id == Link.target_id)
             .where(Link.source_id.in_(cases), Link.type_key.in_(types), Link.deleted_at.is_(None),
-                   Item.deleted_at.is_(None), Item.project_id == project.id)
+                   Item.deleted_at.is_(None))
             .order_by(Item.type_key, Item.seq)).all()
         for src_id, target in found:
             with_links.add(src_id)
+            if not may_read(db, viewer, target.project_id, project):
+                hidden_targets.add(target.id)
+                continue
             linked.setdefault(target.id, (target, []))[1].append(cases[src_id])
     run_status: dict[Any, str] = {}
     for tid, (_, covering) in linked.items():
@@ -147,10 +153,13 @@ def coverage(db: Session, project: Project, run: Item, rows: list[tuple[TestReco
     overall_totals = {"passed": 0, "retest": 0, "failed": 0, "not_run": 0}
     for entry in overall.values():
         overall_totals[entry["status"]] = overall_totals.get(entry["status"], 0) + 1
+    keys = project_keys(db, {t.project_id for t, _ in linked.values()})
     table = [{"key": t.key, "title": t.title, "run_status": run_status[tid], "overall": overall[tid]["status"],
-              "cases": [c.key for c in sorted(covering, key=lambda c: (c.type_key, c.seq))]}
+              "cases": [c.key for c in sorted(covering, key=lambda c: (c.type_key, c.seq))],
+              **({"project": keys.get(t.project_id, "")} if t.project_id != project.id else {})}
              for tid, (t, covering) in linked.items()]
-    return {"targets": len(linked), "run_status": totals, "overall": overall_totals,
+    return {"targets": len(linked), "hidden_targets": len(hidden_targets), "run_status": totals,
+            "overall": overall_totals,
             "cases_without_verifies": sum(1 for c in cases if c not in with_links),
             "rows": table if limit is None else table[:limit]}
 

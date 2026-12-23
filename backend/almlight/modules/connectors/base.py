@@ -26,6 +26,7 @@ class ExtObject:
     path: list[str] = field(default_factory=list)
     url: str | None = None
     html: bool = False
+    match_id: str | None = None                 # human id in the source (requirement id); finds an existing item
 
     def digest(self) -> str:
         raw = json.dumps([self.kind, self.name, self.text, self.fields], sort_keys=True, default=str)

@@ -115,14 +115,70 @@ system and subsystem requirements; existing projects take them over as template 
 ## 17.4 SysML v2 API
 
 **Connect** (managers): the base URL of the SysML v2 server (from the Docker container, a server on the host is
-`http://host.docker.internal:8080`), optionally a token; choose the project. **Import** reads the latest commit:
-requirement and concern definitions/usages (name, short name/requirement id, text and documentation), parts,
-actions, interfaces, ports, use cases and verification cases; relations: *satisfy* (`SatisfyRequirementUsage` —
-satisfying feature or owning part → requirement), part decomposition and sub-requirements. Default mapping:
-requirements → system requirements, parts → system elements, actions → functions, interfaces/ports → interfaces,
-use cases → stakeholder requirements, verification cases → test cases; satisfy → satisfies, part of → contains,
-sub-requirement → derives from. Elements are identified by their element id; the fetched model is cached for an hour
-(large models take minutes on some servers), *Read again* bypasses the cache. Tested with SysON.
+`http://host.docker.internal:8080`; no user name or password in the URL), optionally a bearer token; choose the
+project. The token is stored encrypted and is sent only to the address it was entered for: changing the address
+needs a new token. *Link to an element* (optional) sets where the Development tab of an imported item points — a
+template with `{base}`, `{project}`, `{commit}` and `{element}`, e.g. `{base}/projects/{project}/edit` for SysON; left
+empty it is the element's own address in the API (`{base}/api/rest/projects/{project}/commits/{commit}/elements/{element}`),
+which every server of the standard has. Changing the template updates the address of items that were imported before at the next import (they stay unchanged otherwise).
+
+**Import** reads the latest commit: requirement and concern definitions/usages (name, short name/requirement id, text
+and documentation), parts, actions, interfaces, ports, use cases and verification cases; relations: *satisfy*
+(`SatisfyRequirementUsage` — satisfying feature or owning part → requirement), part decomposition and sub-requirements.
+Default mapping: requirements → system requirements, parts → system elements, actions → functions,
+interfaces/ports → interfaces, use cases → stakeholder requirements, verification cases → test cases; satisfy →
+satisfies, part of → contains, sub-requirement → derives from. Elements are identified by their element id; the
+fetched model is cached for an hour (large models take minutes on some servers), *Read again* bypasses the cache.
+
+**Paging.** Collections (projects, commits, elements) are asked for with `page[size]` and read page by page as the
+Systems Modeling API specifies: the answer names the next page in a `Link` header (`rel="next"`), which is followed
+until there is none. A server that ignores `page[size]` and answers everything at once (SysON does) works the same.
+The next address must stay on the configured server (it is requested with the token; an address that cannot be read
+counts as another server); the read stops with an error when the paging cannot finish (an address asked twice, a next
+page without a new record, more than 5,000 pages). **The whole read has a budget**: 256 MB after decompression, 500,000
+records and 30 minutes in all, however the server paces its answer, so a faulty or hostile server cannot hold a worker
+or its memory. A model is cached only when every page was read, and separately per Ariadne project and token, so what
+one project was allowed to read is not handed to another from the cache.
+
+**Items that already exist.** A requirement that is in the project already — typically from an earlier ReqIF import —
+is linked to its element instead of being created a second time. The preview lists every such match (the requirement
+id, the element, the item, and what it was found by) before anything is written. The rules:
+
+- The source id is the SysML short name (`declaredShortName`, the requirement id). It is looked for in the project's own
+  ID field (a field of the requirement type labelled *ID* — the connector fills it too), and in the ReqIF identifier
+  that the ReqIF import stored with the item. Two more places are switched on only by choice (*Also by ReqIF ID
+  attribute and by item key*): the ReqIF *ID* attribute (kept as the title of the ReqIF reference) and the item key,
+  because both can coincide with a customer's own numbering.
+- A match must be unambiguous. It is **not** made when the id belongs to two elements of the model (a short name is
+  unique only inside its namespace), when it leads to two items, when the item has another type than the element is
+  mapped to, when the item is already linked to another element, or when two ids lead to the same item. Each such
+  case is a warning in the preview, and the element is imported as before (a new item).
+- **An id alone does not link.** The item's text must be the same as the element's (whitespace and markup ignored); an
+  element without a text cannot be confirmed either. Otherwise the id is only a warning in the preview ("fits SYS-12,
+  but its text is not the same") and the element becomes a new item — a duplicate, which can be merged by a person,
+  rather than a silent merge of two different requirements, which cannot be seen afterwards. *Also link when the text is
+  not the same as in the model* (`"differing": true`) links them anyway; the preview then marks every such match.
+- Linking changes nothing in the item. If its text differs (only possible with that option), the preview says so and the
+  item keeps its text. From the link on the usual rules apply: a later change in the model updates the item when nobody
+  edited it in the meantime, and is reported as a conflict when somebody did.
+- `mapping.match` turns it off (`"off"`) or chooses the places and the option
+  (`{"by": ["id_field", "reqif", "reqif_ident", "key"], "differing": true}`).
+  Matching goes one way: a ReqIF import after the SysML import does not look for SysML items.
+
+The decisions behind matching, paging and the read budget, and the limits that were accepted for now (a manager can
+probe addresses reachable from the server, `refresh` is not rate-limited, source ids are cut at 255 characters), are in
+[ADR-0043](adr/0043-connectors-recognise-existing-items-and-read-paged-servers.md).
+
+**Tests.** The connector is tested over real HTTP against a stub server (`e2e/sysml_stub.py`, service `sysml-stub` of
+`compose.test.yaml`) that serves a recording of a SysON server (a vehicle project that holds the specification's example model, 7,055 elements; the
+358 the connector reads are kept as they were recorded), models made up in the recording's property names, paging, a
+bearer check and failures (401, 403, 404, 500, text instead of JSON, a slow or trickling answer, an oversized or compressed one, hostile next-page links). That proves the parser, the
+mapping, paging, matching, idempotency and the browser flow against the JSON the stub serves. It does **not** show how
+a real Cameo or any other server behaves: its API version, authentication, property names and paging were not tested.
+The SysON that was recorded ignores `page[size]`, so the paging of the specification has not been observed on a real
+server. Not supported: writing back to the server, authentication other than a bearer token, classic SysML 1.x/XMI,
+deletions in the model (an element that disappears is not reported), traces other than satisfy, part decomposition and
+sub-requirements (e.g. *verify*, *allocate*), and elements of the model that no kind above covers.
 
 ## 17.5 Common rules
 

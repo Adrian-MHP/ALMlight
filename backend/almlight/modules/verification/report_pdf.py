@@ -26,8 +26,10 @@ from almlight.modules.verification import export
 from almlight.modules.verification.limits import MAX_RUN_PDF
 from almlight.modules.verification.models import TestRecord
 
-_COLOURS = {"passed": "#15803d", "failed": "#b91c1c", "blocked": "#c2410c", "skipped": "#6b7280", "not_run": "#9ca3af"}
-_LABELS = {"passed": "Passed", "failed": "Failed", "blocked": "Blocked", "skipped": "Skipped", "not_run": "Not run"}
+_COLOURS = {"passed": "#15803d", "failed": "#b91c1c", "blocked": "#c2410c", "skipped": "#6b7280", "not_run": "#9ca3af",
+            "retest": "#b45309"}
+_LABELS = {"passed": "Passed", "failed": "Failed", "blocked": "Blocked", "skipped": "Skipped", "not_run": "Not run",
+           "retest": "Re-test"}
 
 
 MAX_CELL_TEXT = 800  # characters of one text in the report; the full text is in the Excel / JSON export
@@ -168,7 +170,7 @@ def render_run_report(db: Session, project: Project, run: Item, *, steps: str = 
         reqs = [[cell(h, "head") for h in (t("Requirement"), t("Title"), t("In this run"), t("Overall"),
                                           t("Test cases"))]]
         reqs += [[cell(r["requirement"]), cell(r["title"]), result_cell(r["run_status"]),
-                  cell(r["overall"], limit=MAX_NARROW_TEXT), cell(", ".join(r["test_cases"]))]
+                  result_cell(r["overall"]), cell(", ".join(r["test_cases"]))]
                  for r in model["requirements"]]
         story.append(table(reqs, [22 * mm, 56 * mm, 20 * mm, 20 * mm, 56 * mm]))
 

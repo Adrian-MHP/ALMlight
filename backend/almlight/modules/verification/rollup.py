@@ -106,6 +106,7 @@ def release_verification(db: Session, project: Project, planned: list[tuple[Item
             cases.setdefault(row.id, _Case(*row))
         if with_items:  # the figures of each run, counted in the database
             for rid, result, n in db.execute(records_of(TestRecord.run_id, TestRecord.result, func.count())
+                                             .where(case_item.deleted_at.is_(None))  # the cases of the block above
                                              .group_by(TestRecord.run_id, TestRecord.result)):
                 line = per_run[rid]
                 line["total"] += n

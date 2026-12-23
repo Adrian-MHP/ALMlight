@@ -11,11 +11,19 @@ bold … superscript     run properties (b, i, u, strike, vertAlign); code: char
                        ``ALM Code Char``; highlight: yellow highlight
 link                   ``w:hyperlink`` with an external relationship
 item reference         run in character style ``ALM Item Ref``
-bullet / numbered      ``List Bullet`` / ``List Number`` (levels 2, 3); numbering restarts per list
+bullet / numbered      ``List Bullet`` / ``List Number`` (levels 2 to 9); numbering restarts per list
 quote, code block, rule paragraph styles ``ALM Quote``, ``ALM Code``, ``ALM Rule``
+code block, table,     inside a list item, or any block inside a quotation: the blocks sit in a block-level content
+quote, rule, image     control (``alm:li:<level>`` / ``alm:quote``) so that reading the file puts them back where
+                       they were; Word has no other way to say "this table belongs to that bullet"
 image                  inline picture (alt text in the drawing's description) in style ``ALM Image``
 table                  ``Table Grid``; header cells shaded; merged cells for col/row spans
 =====================  =======================================================================
+
+Limits, all of them bounds on what a stored text can make the export allocate or recurse into: list nesting is
+``MAX_LIST_LEVELS`` deep (Word's own limit; deeper items join level 9), a cell spans at most ``MAX_COLSPAN`` columns
+and ``MAX_ROWSPAN`` rows (the sanitiser enforces the same numbers), and a table has at most ``MAX_TABLE_CELLS`` grid
+cells in ``MAX_TABLE_COLS`` columns (see ``table_layout``).
 """
 
 from __future__ import annotations
@@ -28,11 +36,15 @@ from typing import Any
 
 from almlight.core.richtext import (
     IMAGE_SRC,
+    MAX_COLSPAN,
+    MAX_ROWSPAN,
     Atom,
     Block,
     Inline,
     Run,
+    _ensure_blocks,
     _normalize_inlines,
+    _trim_blocks,
     canonical,
     parse_html,
     to_html,
@@ -47,6 +59,10 @@ R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 RT_HYPERLINK = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+MAX_LIST_LEVELS = 9  # Word's limit for one list (ilvl 0-8); deeper items are written as level 9
+MAX_TABLE_CELLS = 10_000  # grid cells (rows x columns) of one exported table
+MAX_TABLE_COLS = 100
+TABLE_TRUNCATED_NOTE = "[table too large for export: truncated]"
 
 
 def _w(tag: str) -> str:
@@ -86,6 +102,69 @@ def _office_image(data: bytes) -> bytes:
 
 def export_width_px(attrs: dict[str, Any], natural_w: int, max_px: int) -> int:
     return min(int(attrs.get("width") or natural_w or max_px), max_px)
+
+
+# --- table grid -----------------------------------------------------------------------------------------------
+
+Placement = tuple[int, int, int, int, Block]  # row, column, rowspan, colspan, cell
+
+
+def _span(value: Any, hi: int) -> int:
+    try:
+        return max(1, min(int(value or 1), hi))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _place(rows: list[Block], flat: bool) -> tuple[list[Placement], int, int] | None:
+    """Put the cells on a grid; ``None`` when the grid would be larger than the export allows.
+
+    A table's attributes ask for a grid (colspan x rowspan per cell, padded to a rectangle); the Word and PDF writers
+    allocate that grid. So the size is checked *before* anything is allocated: the sum of the cells' spans first
+    (that is also the number of grid positions the occupancy loop below visits), the rectangle afterwards. A row span
+    cannot reach past the last row, as in HTML. Spans never overlap: the merges are done on a grid whose cells are
+    looked up once, which is only right while no merge touches another one."""
+    n = len(rows)
+    sizes = [[(1, 1) if flat else (_span(c.attrs.get("colspan"), MAX_COLSPAN), min(_span(c.attrs.get("rowspan"),
+                                                                                     MAX_ROWSPAN), n - r))
+              for c in tr.children] for r, tr in enumerate(rows)]
+    if sum(cs * rs for row in sizes for cs, rs in row) > MAX_TABLE_CELLS:
+        return None
+    placements: list[Placement] = []
+    occupied: set[tuple[int, int]] = set()
+    ncols = 0
+    for r, tr in enumerate(rows):
+        col = 0
+        for cell, (cs, rs) in zip(tr.children, sizes[r], strict=True):
+            while (r, col) in occupied:
+                col += 1
+            if cs * rs > 1:
+                rect = {(r + dr, col + dc) for dr in range(rs) for dc in range(cs)}
+                if occupied.isdisjoint(rect):
+                    occupied |= rect
+                else:  # a colspan reaching over a rowspan from above: no merge can be rectangular, keep one position
+                    cs = rs = 1
+            placements.append((r, col, rs, cs, cell))
+            col += cs
+            ncols = max(ncols, col)
+    if ncols > MAX_TABLE_COLS or n * ncols > MAX_TABLE_CELLS:
+        return None
+    return placements, n, ncols
+
+
+def table_layout(b: Block) -> tuple[list[Placement], int, int, bool]:
+    """(placements, rows, columns, truncated) of a table block, bounded by ``MAX_TABLE_CELLS`` and
+    ``MAX_TABLE_COLS``. Too large with its spans: the spans are dropped (every cell keeps its content). Still too
+    large: the first columns and rows that fit are kept and ``truncated`` is set, so the writer can say so."""
+    rows = b.children
+    for flat in (False, True):
+        placed = _place(rows, flat)
+        if placed is not None:
+            return (*placed, False)
+    width = min(max((len(tr.children) for tr in rows), default=0), MAX_TABLE_COLS)
+    keep = rows[:max(1, MAX_TABLE_CELLS // max(width, 1))]
+    placements = [(r, c, 1, 1, cell) for r, tr in enumerate(keep) for c, cell in enumerate(tr.children[:width])]
+    return placements, len(keep), width, True
 
 
 # ============================== Word: writing =================================================================
@@ -201,12 +280,7 @@ class DocxWriter:
         elif k in ("ul", "ol"):
             self._list(c, b, list_level)
         elif k == "quote":
-            for child in b.children:
-                if child.kind == "p":
-                    p = self._para(c, "ALM Quote")
-                    self.inlines(p, child.inlines)
-                else:
-                    self._block(c, child)
+            self._quote(c, b)
         elif k == "pre":
             p = self._para(c, "ALM Code")
             for i, line in enumerate(b.text.split("\n")):
@@ -221,10 +295,120 @@ class DocxWriter:
         elif k == "table":
             self._table(c, b)
 
+    def _quote(self, c: Any, b: Block, nested: bool = False) -> None:
+        """Paragraphs of quotations are in style ``ALM Quote``. A quotation with anything but paragraphs in it (a list,
+        code, a table, another quotation) cannot be told from a plain list or table by style alone, so it is written
+        inside a content control that says "quotation"; a quotation inside a quotation always is."""
+        if not nested and all(child.kind == "p" for child in b.children):
+            for child in b.children:
+                self.inlines(self._para(c, "ALM Quote"), child.inlines)
+            return
+
+        def body() -> None:
+            for child in b.children:
+                if child.kind == "p":
+                    self.inlines(self._para(c, "ALM Quote"), child.inlines)
+                elif child.kind == "quote":
+                    self._quote(c, child, nested=True)
+                else:
+                    self._block(c, child)
+
+        self._in_control(c, "alm:quote", "quotation", body)
+
+    def _in_control(self, c: Any, tag: str, alias: str, write: Callable[[], None]) -> None:
+        """Run ``write`` and move what it added to ``c`` into one block-level content control."""
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        element = getattr(c, "element", None)  # a Document; a table cell has only ``_element``
+        host = element.body if element is not None and hasattr(element, "body") else c._element
+        before = list(host)  # keeps the element objects alive, so ``id`` below identifies them
+        known = {id(e) for e in before}
+        write()
+        added = [e for e in host if id(e) not in known]
+        if not added:
+            return
+        sdt = OxmlElement("w:sdt")
+        pr = OxmlElement("w:sdtPr")
+        alias_el = OxmlElement("w:alias")
+        alias_el.set(qn("w:val"), alias)
+        tag_el = OxmlElement("w:tag")
+        tag_el.set(qn("w:val"), tag)
+        pr.extend([alias_el, tag_el])
+        content = OxmlElement("w:sdtContent")
+        sdt.extend([pr, content])
+        added[0].addprevious(sdt)
+        for e in added:
+            content.append(e)
+
+    def _list_style(self, base: str, level: int) -> str:
+        """Style name for a list at ``level`` (0 = outermost). The Word template only has three levels of each kind;
+        the others are made when a list needs them (a template that cannot give them keeps level 3)."""
+        number = min(level + 1, MAX_LIST_LEVELS)
+        if number > 3 and not self._ensure_deep_list_style(base, number):
+            number = 3
+        return base if number == 1 else f"{base} {number}"
+
+    def _ensure_deep_list_style(self, base: str, number: int) -> bool:
+        """Make "``base`` ``number``" (levels 4 to 9) from level 3 of the same kind, with an indent of its own and, for
+        bullets and numbers, its own list definition. False when the document cannot give it (a customer template
+        whose level-3 style has no numbering): nothing is added then."""
+        from copy import deepcopy
+
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Twips
+
+        styles = self.doc.styles
+        name = f"{base} {number}"
+        if name in {st.name for st in styles}:
+            return True
+        try:
+            proto = styles[f"{base} 3"]
+            if base == "List Continue":  # indentation only, no numbering
+                style = styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+                style.base_style = proto
+                style.quick_style = True
+                style.paragraph_format.left_indent = Twips(360 * number)
+                return True
+            numbering = self.doc.part.numbering_part.element
+            nums = numbering.findall(qn("w:num"))
+            abstracts = numbering.findall(qn("w:abstractNum"))
+            proto_num = proto.element.pPr.numPr.numId.val
+            abstract_id = next(n.find(qn("w:abstractNumId")).get(qn("w:val")) for n in nums
+                               if n.get(qn("w:numId")) == str(proto_num))
+            copy = deepcopy(next(a for a in abstracts if a.get(qn("w:abstractNumId")) == abstract_id))
+        except (KeyError, AttributeError, StopIteration, NotImplementedError):
+            return False
+        style = styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+        style.base_style = proto
+        style.quick_style = True
+        copy.set(qn("w:abstractNumId"), str(max(int(a.get(qn("w:abstractNumId"))) for a in abstracts) + 1))
+        for unique in ("w:nsid", "w:tmpl"):  # identifies the list definition: a copy must not share it
+            for el in copy.findall(qn(unique)):
+                copy.remove(el)
+        for ind in copy.iter(qn("w:ind")):
+            ind.set(qn("w:left"), str(360 * number))
+        for tab in copy.iter(qn("w:tab")):
+            tab.set(qn("w:pos"), str(360 * number))
+        for linked in copy.iter(qn("w:pStyle")):  # the level belongs to the style it was copied for: point it at ours
+            linked.set(qn("w:val"), style.style_id)
+        nums[0].addprevious(copy)  # abstract definitions come before the numbering instances
+        new_id = max(int(n.get(qn("w:numId"))) for n in nums) + 1
+        num = OxmlElement("w:num")
+        num.set(qn("w:numId"), str(new_id))
+        ref = OxmlElement("w:abstractNumId")
+        ref.set(qn("w:val"), copy.get(qn("w:abstractNumId")))
+        num.append(ref)
+        numbering.append(num)
+        style.element.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = new_id
+        return True
+
     def _list(self, c: Any, b: Block, level: int) -> None:
         ordered = b.kind == "ol"
         base = "List Number" if ordered else "List Bullet"
-        style = base if level == 0 else f"{base} {min(level + 1, 3)}"
+        style = self._list_style(base, level)
         num_id = self._restart_numbering(style, b.attrs.get("start", 1)) if ordered else None
         ilvl = getattr(self, "_num_levels", {}).get(num_id, 0)
 
@@ -246,13 +430,16 @@ class DocxWriter:
                         first = False
                     self._list(c, child, level + 1)
                 elif child.kind in ("p", "h"):
-                    cont = "List Continue" if level == 0 else f"List Continue {min(level + 1, 3)}"
-                    self.inlines(self._para(c, cont), child.inlines)
+                    self.inlines(self._para(c, self._list_style("List Continue", level)), child.inlines)
                 else:
+                    # Word has no "this table belongs to that bullet": the block goes into a content control that
+                    # names the item's level. (An item that starts with such a block gets an empty bullet paragraph
+                    # first; the reader's canonical form drops an empty first paragraph.)
                     if first:
                         item_para()
                         first = False
-                    self._block(c, child)
+                    self._in_control(c, f"alm:li:{min(level, MAX_LIST_LEVELS - 1)}", "list item content",
+                                     lambda child=child: self._block(c, child))
 
     def _restart_numbering(self, style_name: str, start: int) -> int | None:
         """A new numbering instance for this list so each numbered list starts at ``start``."""
@@ -299,23 +486,7 @@ class DocxWriter:
         from docx.oxml import OxmlElement
         from docx.oxml.ns import qn
 
-        placements = []
-        occupied: set[tuple[int, int]] = set()
-        ncols = nrows = 0
-        for r, tr in enumerate(b.children):
-            col = 0
-            for cell in tr.children:
-                while (r, col) in occupied:
-                    col += 1
-                cs, rs = int(cell.attrs.get("colspan", 1)), int(cell.attrs.get("rowspan", 1))
-                placements.append((r, col, rs, cs, cell))
-                for dr in range(rs):
-                    for dc in range(cs):
-                        occupied.add((r + dr, col + dc))
-                col += cs
-                ncols = max(ncols, col)
-            nrows = max(nrows, r + 1)
-        nrows = max([nrows] + [r + rs for r, _, rs, _, _ in placements])
+        placements, nrows, ncols, truncated = table_layout(b)
         if not ncols:
             return
         table = c.add_table(rows=nrows, cols=ncols)
@@ -326,10 +497,13 @@ class DocxWriter:
             tr_pr = table.rows[0]._tr.get_or_add_trPr()
             hdr = OxmlElement("w:tblHeader")
             tr_pr.append(hdr)
+        # ``Table.cell`` rebuilds the whole grid on every call, which is quadratic in the table (a 2000-cell table took
+        # 15 s). The spans do not overlap (``_place``), so a merge never moves a cell another placement looks up.
+        cells = table._cells
         for r, col, rs, cs, cell in placements:
-            target = table.cell(r, col)
+            target = cells[r * ncols + col]
             if rs > 1 or cs > 1:
-                target = target.merge(table.cell(r + rs - 1, col + cs - 1))
+                target = target.merge(cells[(r + rs - 1) * ncols + col + cs - 1])
                 for extra in target.paragraphs[1:]:
                     extra._p.getparent().remove(extra._p)
             if cell.attrs.get("header"):
@@ -343,26 +517,34 @@ class DocxWriter:
             inner = DocxWriter.__new__(DocxWriter)
             inner.doc, inner.max_width_in, inner._fresh_cells = self.doc, max(width_in * cs, 1.0), self._fresh_cells
             inner.write(target, cell.children)
+        if truncated:
+            self._para(c).add_run(TABLE_TRUNCATED_NOTE)
 
     # -- inline --
 
     def inlines(self, p: Any, inlines: list[Inline]) -> None:
         for it in inlines:
             marks = dict(it.marks)
+            link = marks.pop("link", None)
             if isinstance(it, Atom):
+                # a line break or item reference carries its marks too: a break inside a link stays in the link,
+                # a linked item reference keeps its target
+                run = p.add_run()
                 if it.kind == "br":
-                    run = p.add_run()
                     run.add_break()
                 else:
-                    run = p.add_run(it.key)
+                    run.text = it.key
                     run.style = self.doc.styles["ALM Item Ref"]
-                continue
-            if "link" in marks:
-                self._hyperlink(p, marks["link"], it.text, marks)
+                self._format(run, marks, keep_style=True)
             else:
-                self._format(p.add_run(it.text), marks)
+                run = p.add_run(it.text)
+                if link and "code" not in marks:
+                    run.style = self.doc.styles["ALM Link"]
+                self._format(run, marks)
+            if link:
+                self._link(p, run, link)
 
-    def _format(self, run: Any, marks: dict[str, str]) -> None:
+    def _format(self, run: Any, marks: dict[str, str], keep_style: bool = False) -> None:
         from docx.enum.text import WD_COLOR_INDEX
 
         if "strong" in marks:
@@ -378,21 +560,20 @@ class DocxWriter:
         if "sub" in marks:
             run.font.subscript = True
         if "code" in marks:
-            run.style = self.doc.styles["ALM Code Char"]
+            if keep_style:  # the run's own character style (item reference) is how it is read back
+                run.font.name = "Consolas"
+            else:
+                run.style = self.doc.styles["ALM Code Char"]
         if "mark" in marks:
             run.font.highlight_color = WD_COLOR_INDEX.YELLOW
 
-    def _hyperlink(self, p: Any, url: str, text: str, marks: dict[str, str]) -> None:
+    def _link(self, p: Any, run: Any, url: str) -> None:
+        """Move ``run`` into a hyperlink to ``url``."""
         from docx.oxml import OxmlElement
         from docx.oxml.ns import qn
 
-        r_id = p.part.relate_to(url, RT_HYPERLINK, is_external=True)
         h = OxmlElement("w:hyperlink")
-        h.set(qn("r:id"), r_id)
-        run = p.add_run(text)
-        if "code" not in marks:
-            run.style = self.doc.styles["ALM Link"]
-        self._format(run, {k: v for k, v in marks.items() if k != "link"})
+        h.set(qn("r:id"), p.part.relate_to(url, RT_HYPERLINK, is_external=True))
         p._p.remove(run._r)
         h.append(run._r)
         p._p.append(h)
@@ -519,7 +700,9 @@ class DocxReader:
 
     # -- blocks --
 
-    def blocks(self, elements: list[Any], max_width_in: float | None = None) -> list[Block]:
+    def blocks(self, elements: list[Any], max_width_in: float | None = None, in_quote: bool = False) -> list[Block]:
+        """Blocks of body elements. ``in_quote``: the elements are the content of a quotation content control, whose
+        ``ALM Quote`` paragraphs are its paragraphs, not a quotation of their own."""
         width = max_width_in or self.max_width_in
         out: list[Block] = []
         list_entries: list[tuple[int, bool, Block]] = []  # (level, ordered, content block)
@@ -558,8 +741,22 @@ class DocxReader:
             tag = el.tag
             if tag == _w("sdt"):
                 content = el.find(_w("sdtContent"))
-                if content is not None:
-                    flush_all()
+                if content is None:
+                    continue
+                marker = _control_marker(el)
+                if marker is not None and marker[0] == "li" and list_entries:
+                    # blocks of a list item that Word cannot hold in the item itself (see ``DocxWriter._list``)
+                    flush_all("list")
+                    ordered = list_entries[-1][1]
+                    for blk in self.blocks(list(content), width):
+                        blk.attrs["cont"] = True
+                        list_entries.append((marker[1], ordered, blk))
+                    continue
+                flush_all()
+                if marker is not None and marker[0] == "quote":
+                    out.append(Block("quote", children=_ensure_blocks(_trim_blocks(
+                        self.blocks(list(content), width, in_quote=True)))))
+                else:
                     out.extend(self.blocks(list(content), width))
                 continue
             if tag == _w("tbl"):
@@ -569,7 +766,7 @@ class DocxReader:
             if tag != _w("p"):
                 continue
             style = self._style(el)
-            inlines, images = self.paragraph_content(el, width)
+            inlines, images = self.paragraph_content(el, width, raw=style == "ALM Code")
             lst = self._list_info(el, style)
             if style == "ALM Code":
                 flush_all("code")
@@ -581,8 +778,12 @@ class DocxReader:
                 out.append(Block("hr"))
                 continue
             if style == "ALM Quote":
-                flush_all("quote")
-                quote.append(Block("p", inlines=inlines))
+                if in_quote:
+                    flush_all()
+                    out.append(Block("p", inlines=inlines))
+                else:
+                    flush_all("quote")
+                    quote.append(Block("p", inlines=inlines))
                 continue
             if lst is not None:
                 flush_all("list")
@@ -642,12 +843,14 @@ class DocxReader:
 
     # -- paragraph content --
 
-    def paragraph_content(self, p: Any, width: float) -> tuple[list[Inline], list[Block]]:
+    def paragraph_content(self, p: Any, width: float, raw: bool = False) -> tuple[list[Inline], list[Block]]:
+        """Inline content of a paragraph. ``raw``: keep the text exactly (code: indentation and tabs are the content;
+        in prose a tab is a space and runs of spaces collapse)."""
         inlines: list[Inline] = []
         images: list[Block] = []
-        state = {"field": 0, "skip": False}
+        state = {"field": 0, "skip": False, "raw": raw}
         self._content(p, inlines, images, (), state, width)
-        return _normalize_inlines(inlines), images
+        return (inlines if raw else _normalize_inlines(inlines)), images
 
     def _content(self, el: Any, inlines: list[Inline], images: list[Block], marks: tuple, state: dict,
                  width: float) -> None:
@@ -727,7 +930,7 @@ class DocxReader:
             elif tag == _w("t"):
                 text.append(c.text or "")
             elif tag == _w("tab"):
-                text.append(" ")
+                text.append("\t" if state.get("raw") else " ")
             elif tag == _w("noBreakHyphen"):
                 text.append("-")
             elif tag in (_w("br"), _w("cr")):
@@ -819,8 +1022,6 @@ class DocxReader:
                     continue
                 cell_width = width * span / grid_cols
                 content = self.blocks(list(tc), cell_width)
-                from almlight.core.richtext import _ensure_blocks, _trim_blocks
-
                 cell = Block("cell", children=_ensure_blocks(_trim_blocks(content)),
                              attrs={"header": header_row or fill == HEADER_FILL})
                 if span > 1:
@@ -834,6 +1035,17 @@ class DocxReader:
             if cells:
                 rows.append(Block("tr", children=cells))
         return Block("table", children=rows)
+
+
+def _control_marker(sdt: Any) -> tuple[Any, ...] | None:
+    """What one of our block-level content controls stands for: ``("li", level)`` or ``("quote",)``."""
+    tag_el = sdt.find(f"{_w('sdtPr')}/{_w('tag')}")
+    parts = (tag_el.get(_w("val")) or "").split(":") if tag_el is not None else []
+    if parts[:2] == ["alm", "quote"] and len(parts) == 2:
+        return ("quote",)
+    if parts[:2] == ["alm", "li"] and len(parts) == 3 and parts[2].isdigit():
+        return ("li", int(parts[2]))
+    return None
 
 
 def _heading_level(style: str) -> int | None:
@@ -891,11 +1103,14 @@ def _rl_inline(inlines: list[Inline], mono: str) -> str:
     for it in inlines:
         marks = dict(it.marks)
         if isinstance(it, Atom):
-            out.append("<br/>" if it.kind == "br" else f'<font color="#0e6e76"><b>{escape(it.key)}</b></font>')
-            continue
-        s = escape(it.text)
-        if "code" in marks:
-            s = f'<font face="{mono}">{s}</font>'
+            if it.kind == "br":  # a break has no look of its own; a link around it is not visible in the PDF
+                out.append("<br/>")
+                continue
+            s = f'<font color="#0e6e76"><b>{escape(it.key)}</b></font>'
+        else:
+            s = escape(it.text)
+            if "code" in marks:
+                s = f'<font face="{mono}">{s}</font>'
         if "mark" in marks:
             s = f'<font backColor="#fff3a3">{s}</font>'
         for name, tag in (("sub", "sub"), ("sup", "super"), ("s", "strike"), ("u", "u"), ("em", "i"),
@@ -973,29 +1188,15 @@ def _pdf_blocks(blocks: list[Block], s: dict[str, Any], max_width: float, mono: 
             img.hAlign = "LEFT"
             out.append(img)
         elif k == "table":
-            out.append(_pdf_table(b, s, max_width, mono, Table, TableStyle, colors))
+            out.extend(_pdf_table(b, s, max_width, mono, Table, TableStyle, colors))
     return out
 
 
 def _pdf_table(b: Block, s: dict[str, Any], max_width: float, mono: str, Table: Any, TableStyle: Any,
-               colors: Any) -> Any:
-    placements = []
-    occupied: set[tuple[int, int]] = set()
-    ncols = nrows = 0
-    for r, tr in enumerate(b.children):
-        col = 0
-        for cell in tr.children:
-            while (r, col) in occupied:
-                col += 1
-            cs, rs = int(cell.attrs.get("colspan", 1)), int(cell.attrs.get("rowspan", 1))
-            placements.append((r, col, rs, cs, cell))
-            for dr in range(rs):
-                for dc in range(cs):
-                    occupied.add((r + dr, col + dc))
-            col += cs
-            ncols = max(ncols, col)
-        nrows = max(nrows, r + 1)
-    nrows = max([nrows] + [r + rs for r, _, rs, _, _ in placements])
+               colors: Any) -> list[Any]:
+    from reportlab.platypus import Paragraph
+
+    placements, nrows, ncols, truncated = table_layout(b)
     col_w = max_width / max(ncols, 1)
     data: list[list[Any]] = [["" for _ in range(ncols)] for _ in range(nrows)]
     style = [("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#9ca3af")), ("VALIGN", (0, 0), (-1, -1), "TOP")]
@@ -1008,7 +1209,7 @@ def _pdf_table(b: Block, s: dict[str, Any], max_width: float, mono: str, Table: 
     t = Table(data, colWidths=[col_w] * ncols, hAlign="LEFT", repeatRows=1 if b.children and all(
         c.attrs.get("header") for c in b.children[0].children) else 0)
     t.setStyle(TableStyle(style))
-    return t
+    return [t, Paragraph(escape(TABLE_TRUNCATED_NOTE), s["meta"])] if truncated else [t]
 
 
 # ============================== ReqIF XHTML ========================================================================
@@ -1172,7 +1373,9 @@ def xhtml_to_html(el: Any) -> str:
             el.append(rebuild(c))
         return el
 
-    parts = [el.text or ""]
+    # the value's own text is data, not markup: escape it as ``ET.tostring`` escapes every child's text below.
+    # Unescaped, a requirement reading "Set <Signal_Name> to true" is re-parsed as a tag and silently loses it.
+    parts = [escape(el.text or "", quote=False)]
     for c in el:
         parts.append(ET.tostring(rebuild(c), encoding="unicode", method="html"))
     return "".join(parts)

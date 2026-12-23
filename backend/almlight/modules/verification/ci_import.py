@@ -24,7 +24,7 @@ from almlight.modules.items import service as items_svc
 from almlight.modules.items.fields import normalize_fields
 from almlight.modules.items.models import Item
 from almlight.modules.projects.models import Project
-from almlight.modules.verification import service
+from almlight.modules.verification import selection, service
 from almlight.modules.verification.ci import ParsedReport, label_for
 from almlight.modules.verification.ci.model import MAX_DURATION_MS, MAX_MESSAGE
 
@@ -122,6 +122,7 @@ def import_results(
         prev = matched.get(tc.id)
         if prev is None or SEVERITY[result] > SEVERITY[prev[1]]:
             matched[tc.id] = (tc, result, duration, message, shown)
+    selection.ensure_capacity(db, None, len(matched))  # the one limit every writer of records keeps
     summary: dict[str, int] = defaultdict(int)
     for _, result, _, _, _ in matched.values():
         summary[result] += 1

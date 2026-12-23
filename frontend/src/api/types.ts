@@ -1371,10 +1371,16 @@ export interface ConnectorResult {
     relations: { kind: string; count: number; suggested: string | null; mapped: string | null }[];
     objects: number; packages: { id: string; name: string; path: string }[];
   };
-  summary: { created: number; updated: number; unchanged: number; conflicts: number; frozen: number; skipped: number; links: number };
+  summary: { created: number; updated: number; unchanged: number; conflicts: number; frozen: number; skipped: number; links: number; matched: number };
+  /** Items the project has already, recognised by the id of the source element: linked instead of created again. */
+  matches: ConnectorMatch[];
   warnings: string[]; errors: string[];
 }
-export interface SysmlSettings { configured: boolean; base_url?: string; project_id?: string | null; project_name?: string | null; has_token?: boolean }
+export interface ConnectorMatch { element: string; name: string; id: string | null; item: string; title: string; by: string; differs: boolean }
+export interface SysmlSettings {
+  configured: boolean; base_url?: string; project_id?: string | null; project_name?: string | null; has_token?: boolean;
+  link_template?: string | null; default_link?: string;
+}
 
 // --- function orientation: evidence per configuration, functional chains, the shelf (docs/21) ---
 export type EvidenceStatus = "available" | "recheck" | "in_progress" | "missing";

@@ -203,7 +203,7 @@ release of those products.
 | Git repositories: linked revisions, repository browser | Polarion (SVN/Git) | ● | GitHub, GitLab, Bitbucket, Azure Repos, any Git server; commits by item key or by hand; diffs, files, branches; GitHub pull requests; branch per item |
 | Enterprise Architect connector | Polarion connector for EA (partner products) | ● | Import .qea/XMI with mapping and GUID identity, export EA XMI, write-back into .qea |
 | medini analyze connector | medini–Polarion integration | ● | HARA and FMEA (Excel/CSV) both ways, safety requirements via ReqIF |
-| SysML v2 API connector | Cameo/SysML v2 integrations | ● | Requirements, parts, actions, interfaces with satisfy relations (tested with SysON); read-only |
+| SysML v2 API connector | Cameo/SysML v2 integrations | ● | Requirements, parts, actions, interfaces with satisfy relations, read page by page; links to existing items instead of duplicating (preview first); tested over HTTP against a stub and a recording of SysON, not against a real Cameo; read-only |
 | CSV/Excel import/export, project archives | both | ● | Dry run, all-or-nothing |
 | Single sign-on | both | ● | OpenID Connect (Entra ID, Keycloak, Okta); LDAP/SAML via an IdP broker (◐) |
 | OSLC, Jira connectors | Polarion/Teamcenter connectors | ○ | Roadmap (the connector framework makes them parsers/clients only) |

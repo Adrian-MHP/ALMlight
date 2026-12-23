@@ -25,10 +25,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      sysml-stub:
+        condition: service_healthy
     environment:
       ALMLIGHT_TEST_DATABASE_ADMIN_URL: postgresql+psycopg://almlight:almlight@db:5432/almlight
       ALMLIGHT_DATA_DIR: /tmp/almlight-data
       ALMLIGHT_OUTBOX_WORKER: "false"
+      SYSML_STUB_URL: http://sysml-stub:8000
     command: ["pytest", "-q"]
 
   # stands in for the language model (e2e/llm_stub.py), so the assistant can be tested without a cloud service
@@ -37,6 +40,20 @@ services:
     volumes:
       - ./e2e/llm_stub.py:/stub.py:ro
     command: ["python", "/stub.py"]
+
+  # stands in for a SysML v2 server (e2e/sysml_stub.py): recorded JSON, paging, bearer token, failures, delays.
+  # It proves the connector against the JSON it is given, not against any real server.
+  sysml-stub:
+    image: python:3.12-slim
+    volumes:
+      - ./e2e/sysml_stub.py:/stub.py:ro
+      - ./backend/tests/fixtures/sysml:/fixtures:ro
+    command: ["python", "/stub.py"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_stub/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   app:
     build:
@@ -47,6 +64,8 @@ services:
         condition: service_healthy
       llm-stub:
         condition: service_started
+      sysml-stub:
+        condition: service_healthy
     environment:
       ALMLIGHT_DATABASE_URL: postgresql+psycopg://almlight:almlight@db:5432/almlight
       ALMLIGHT_ADMIN_PASSWORD: admin-e2e-password
@@ -69,5 +88,6 @@ services:
       - ./samples:/samples:ro
     environment:
       BASE_URL: http://app:8000
+      SYSML_STUB_URL: http://sysml-stub:8000
       ADMIN_PASSWORD: admin-e2e-password
     command: ["sh", "-c", "pip install -q -r requirements.txt && pytest -q"]

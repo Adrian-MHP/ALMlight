@@ -101,6 +101,11 @@ def padded_steps(view: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _ref(row: dict[str, Any]) -> str:
+    """How an exported requirement is named: ``PROJ:KEY`` for one of another project (ADR-0041 decision 3)."""
+    return f"{row['project']}:{row['key']}" if row.get("project") else row["key"]
+
+
 def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = True, for_pdf: bool = False,
                      viewer: Viewer) -> dict[str, Any]:
     """Run properties, summary, records (with step results), requirements and defects of one run."""
@@ -113,7 +118,7 @@ def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = 
     verifies: dict[str, list[str]] = {}
     for row in summary["coverage"]["rows"]:
         for case in row["cases"]:
-            verifies.setdefault(case, []).append(row["key"])
+            verifies.setdefault(case, []).append(_ref(row))
     records = []
     for n, v in enumerate(views, 1):
         rec: dict[str, Any] = {
@@ -142,7 +147,7 @@ def run_export_model(db: Session, project: Project, run: Item, *, steps: bool = 
             "defects": {k: v for k, v in summary["defects"].items() if k != "items"},
             "coverage": {k: v for k, v in cov.items() if k != "rows"}},
         "records": records,
-        "requirements": [{"requirement": r["key"], "title": r["title"], "run_status": r["run_status"],
+        "requirements": [{"requirement": _ref(r), "title": r["title"], "run_status": r["run_status"],
                           "overall": r["overall"], "test_cases": r["cases"]} for r in cov["rows"]],
         "defects": [{"defect": d["key"], "title": d["title"], "state": d["state"], "open": d["open"],
                      "test_cases": d["records"]} for d in summary["defects"]["items"]],

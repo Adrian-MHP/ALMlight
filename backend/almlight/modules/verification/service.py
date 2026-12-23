@@ -329,10 +329,12 @@ def set_result(
     if step_results is not None:
         # only an explicit empty list clears them (and lets a record without result follow the head again)
         record.step_results = (_clean_steps(step_results, len(steps_of(db, project, record, tc)))
-                               if step_results else None)
+                               if step_results else None) or None  # no steps in this version: nothing to keep
     if not result or result == "auto":
-        if step_results:  # derived from the steps given; clearing them ([]) leaves an existing result as it is
-            result = derive_result(record.step_results or [])
+        if step_results and record.step_results:  # derived from the steps given
+            result = derive_result(record.step_results)
+        elif step_results and result != "auto":  # the version has no steps to derive from: the result stays as it is
+            result = None
         elif result == "auto":
             raise ValidationFailed(f"result must be one of {RESULTS}")
         else:
@@ -822,6 +824,13 @@ def maturity(db: Session, project: Project, element_type: str | None = None,
         select(Item).where(Item.project_id == project.id, Item.type_key.in_(types), Item.deleted_at.is_(None))
         .order_by(Item.seq)
     ).scalars().all()
+    owners: dict[uuid.UUID, Project] = {project.id: project}
+
+    def r_project(item: Item) -> Project:
+        if item.project_id not in owners:
+            owners[item.project_id] = db.get(Project, item.project_id) or project
+        return owners[item.project_id]
+
     out = []
     for el in elements:
         allocated = db.execute(
@@ -832,7 +841,8 @@ def maturity(db: Session, project: Project, element_type: str | None = None,
         # requirements of a project the viewer cannot read count as allocated, but never as released or verified
         reqs = [r for r in allocated if may_read(db, viewer, r.project_id, project)]
         unseen = len(allocated) - len(reqs)
-        released = [r for r in reqs if (s := state_def(project, r)) and s.released]
+        # a requirement of another project is released by *its* workflow (ADR-0041 decision 5)
+        released = [r for r in reqs if (s := state_def(r_project(r), r)) and s.released]
         specified = "done" if allocated and len(released) == len(allocated) else ("partial" if allocated else "none")
         el_state = state_def(project, el)
         realised = "done" if el_state and el_state.released else (

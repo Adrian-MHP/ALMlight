@@ -1,0 +1,12 @@
+[
+  {
+    "@id": "65d00759-e1e3-47bd-a8b1-5caa0e6fd38b",
+    "@type": "Commit",
+    "created": "1970-01-01T00:00:00Z",
+    "description": "The one and only commit for this project",
+    "owningProject": {
+      "@id": "65d00759-e1e3-47bd-a8b1-5caa0e6fd38b"
+    },
+    "previousCommits": []
+  }
+]

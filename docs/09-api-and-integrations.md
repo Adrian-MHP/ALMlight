@@ -421,7 +421,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/me
 | Catalogue | `GET /connectors` |
 | Enterprise Architect | `POST /projects/{k}/connectors/ea/import` (multipart `file`, `dry_run` default true, `mapping` JSON: `types`, `relations` — link key or `key:reverse` —, `document`), `GET …/ea/export.xmi` (item list filter), `POST …/ea/writeback` (`file`, `package` GUID, `ql`) → `.qea`, header `X-Ariadne-Counts` |
 | medini analyze | `POST /projects/{k}/connectors/medini/import` (`file`, `kind` = `hara`/`fmea`, `dry_run`, `mapping`), `GET …/medini/hara.xlsx`, `GET …/medini/fmea.xlsx` |
-| SysML v2 | `GET`/`PUT /projects/{k}/connectors/sysml/settings` (`base_url`, `project_id`, `token`; manager — returns the server's projects), `POST …/sysml/import` (`mapping`, `dry_run`, `refresh`) |
+| SysML v2 | `GET`/`PUT /projects/{k}/connectors/sysml/settings` (`base_url`, `project_id`, `token`, `link_template`; manager — returns the server's projects; a stored token is not reused for another `base_url`), `POST …/sysml/import` (`mapping` incl. `match`, `dry_run`, `refresh`; the answer lists `matches`: existing items that would be linked instead of created) |
 
 All upload imports preview by default when `dry_run` is omitted (since 0.8 also for the CSV, ReqIF and Word
 round-trip imports — see the beta report). The exceptions are the two CI result imports, which create a run at once

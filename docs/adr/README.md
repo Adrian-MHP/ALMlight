@@ -44,5 +44,6 @@
 | [0040](0040-verification-exchange-formats.md) | Verification exchange: format adapters around one model, an offline round trip with origin hashes | accepted |
 | [0041](0041-cross-project-links-are-redacted-for-readers-without-access.md) | Cross-project links are redacted for readers without access; a change order stays inside its project | accepted |
 | [0042](0042-regression-across-runs-and-releases.md) | Regression across runs and releases: a result history, a selection from earlier runs, assignment to several runs and a release roll-up | accepted |
+| [0044](0044-simulink-connector-model-lines-and-version-aware-surrogates.md) | Simulink connector: model lines per branch, version-aware surrogates, keys that must exist, protected states | accepted |
 
 Format: context → decision → consequences. New decisions get the next number; superseded ones stay with a note.

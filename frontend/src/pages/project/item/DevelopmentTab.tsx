@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { ActionIcon, Anchor, Badge, Button, Card, Group, Select, Table, Text, TextInput } from "@mantine/core";
-import { IconBrandGithub, IconBrandAzure, IconLink, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconBrandGithub, IconBrandAzure, IconLink, IconPlus, IconTrash, IconWaveSine } from "@tabler/icons-react";
 import { api } from "@/api/client";
 import { useProjectMutation, useRefs } from "@/api/hooks";
-import type { ItemDetail } from "@/api/types";
+import type { ExternalRef, ItemDetail } from "@/api/types";
 import { fmtDateTime } from "@/lib/format";
 import { useProjectCtx } from "../ProjectLayout";
 import { RevisionsSection } from "./RevisionsSection";
@@ -18,8 +18,21 @@ const SYSTEMS = [
 function SystemIcon({ system }: { system: string }) {
   if (system === "github") return <IconBrandGithub size={16} />;
   if (system === "azure_devops") return <IconBrandAzure size={16} />;
+  if (system === "simulink") return <IconWaveSine size={16} />;
   return <IconLink size={16} />;
 }
+
+/** A Simulink surrogate: the element, the model file and branch, the commit it was read at and the one it last changed in. */
+function simulinkInfo(r: ExternalRef): string {
+  const d = r.data as Record<string, string | undefined>;
+  const where = d.path ? `${d.path} @ ${d.branch ?? ""}` : d.file ?? "";
+  return [d.sid, where, d.seen ? tx("read at {commit}", { commit: d.seen.slice(0, 10) }) : null,
+    d.changed_in && d.changed_in !== d.seen ? tx("changed in {commit}", { commit: d.changed_in.slice(0, 10) }) : null,
+    d.release ? `MATLAB ${d.release}` : null].filter(Boolean).join(" · ");
+}
+
+/** MATLAB's own navigation URL (embedded web server of a MATLAB running on this computer), nothing else. */
+const MATLAB_NAV = "http://127.0.0.1:31415/matlab/feval/rmiobjnavigate?";
 
 export function DevelopmentTab({ item }: { item: ItemDetail }) {
   const { key, can } = useProjectCtx();
@@ -58,8 +71,12 @@ export function DevelopmentTab({ item }: { item: ItemDetail }) {
                   <Table.Td w={30}><SystemIcon system={r.system} /></Table.Td>
                   <Table.Td w={120}><Badge variant="light" size="sm">{r.kind}</Badge></Table.Td>
                   <Table.Td>{r.url ? <Anchor href={r.url} target="_blank" rel="noopener noreferrer" size="sm">{r.title || r.url}</Anchor> : <Text size="sm">{r.title}</Text>}
-                    <Text size="xs" c="dimmed">{[r.data.repository, r.external_id].filter(Boolean).join(" · ")}</Text></Table.Td>
-                  <Table.Td w={110}>{r.status && <Badge size="sm" variant="outline">{r.status}</Badge>}</Table.Td>
+                    <Text size="xs" c="dimmed">{r.system === "simulink" ? simulinkInfo(r) : [r.data.repository, r.external_id].filter(Boolean).join(" · ")}</Text>
+                    {r.system === "simulink" && typeof r.data.navigate === "string" && r.data.navigate.startsWith(MATLAB_NAV) && (
+                      <Anchor href={r.data.navigate} size="xs" data-testid="open-in-simulink"
+                        title={tx("Opens the element in a MATLAB running on this computer (the model must be on the MATLAB path)")}>{tx("Open in Simulink")}</Anchor>
+                    )}</Table.Td>
+                  <Table.Td w={110}>{r.status && <Badge size="sm" variant="outline">{r.system === "simulink" && r.status === "removed" ? tx("not in the model") : r.status}</Badge>}</Table.Td>
                   <Table.Td w={150}><Text size="xs">{fmtDateTime(r.updated_at)}</Text></Table.Td>
                   <Table.Td w={40}>{can("contributor") && <ActionIcon variant="subtle" color="red" onClick={() => del.mutate(r.id)}><IconTrash size={14} /></ActionIcon>}</Table.Td>
                 </Table.Tr>

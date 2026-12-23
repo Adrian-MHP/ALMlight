@@ -4,6 +4,7 @@ Version 0.8 connects Ariadne to the tools around it: Git repositories the way Po
 revisions, repository browser), and connectors to **Enterprise Architect**, **medini analyze** and **SysML v2**
 servers. Every connector imports with a preview and a mapping onto the project's information model, keeps the
 identity of each source element, and can be repeated; the exports go back in the formats the tools read.
+Version 0.14 adds **MATLAB/Simulink** ([17.5](#175-matlabsimulink)): models synchronised per branch from Git, version-aware.
 
 | | Where | Direction | Formats |
 |---|---|---|---|
@@ -11,6 +12,7 @@ identity of each source element, and can be repeated; the exports go back in the
 | [Enterprise Architect](#172-enterprise-architect) | Connectors | import, export, write-back | `.qea`/`.qeax` (EA 16+), XMI 2.1 |
 | [medini analyze](#173-medini-analyze) | Connectors | import, export | HARA and FMEA as `.xlsx`/`.csv`, safety requirements as ReqIF |
 | [SysML v2](#174-sysml-v2-api) | Connectors | import | OMG Systems Modeling API (SysON, Cameo, …) |
+| [MATLAB/Simulink](#175-matlabsimulink) | Connectors, item → Development | import (sync per branch) | `.slx` models and System Composer architectures (R2026a, R2026b), Requirements Toolbox `.slmx`/`.slreqx`, from Git or uploaded |
 | ReqIF | Settings → Import / Export | import, export | `.reqif`, `.reqifz` (DOORS, Polarion, codebeamer, OEM portals) |
 
 ## 17.1 Git repositories and linked revisions
@@ -124,7 +126,90 @@ use cases → stakeholder requirements, verification cases → test cases; satis
 sub-requirement → derives from. Elements are identified by their element id; the fetched model is cached for an hour
 (large models take minutes on some servers), *Read again* bypasses the cache. Tested with SysON.
 
-## 17.5 Common rules
+## 17.5 MATLAB/Simulink
+
+The scope of Polarion's Simulink connector (R26.12): models of **MATLAB/Simulink R2026a and R2026b**, a **REST API and
+version-aware links into branched models**, **per-project configuration** in which **protected statuses are skipped**.
+Ariadne reads the files themselves — no MATLAB on the server, no plug-in in MATLAB. Decision:
+[ADR-0044](adr/0044-simulink-connector-model-lines-and-version-aware-surrogates.md).
+
+**What is read.** A `.slx` file is a ZIP package. R2026b writes the block diagram as JSON
+(`simulink/blockDiagram.json`), R2026a as XML (`simulink/blockdiagram.xml`); both give the same elements, so saving a
+model in the other release is no change. Read are the systems and blocks (with their parameters, without layout such as
+position and z-order), the Stateflow charts with their states and transitions (note boxes are left out; the blocks MATLAB
+generates inside a chart are no elements), System Composer architectures (components and ports), and test harnesses
+kept in their own file. Models of other releases are read with a warning; text models (`.mdl`) and the single-part
+Stateflow layout of old releases are not. Links come from the **Requirements Toolbox**: the link set next to the model
+(`<model>~mdl.slmx`, links stored in the model are not read) and the requirement sets it links to (`.slreqx`, found next
+to the model or anywhere in the commit by file name).
+
+| In Simulink | Default in Ariadne |
+|---|---|
+| Model, architecture, test harness | System element, level *system* |
+| Subsystem, component, model reference (top level / deeper) | System element, level *subsystem* / *module* |
+| Chart, Truth Table, MATLAB Function, Requirements Table | System element, level *module* |
+| Test Sequence | Test case |
+| Block, port, state, transition | System element, level *component* |
+| Requirement written in Simulink (`.slreqx`) | System requirement (headings and informational ones are skipped) |
+| part of (hierarchy) | contains (the parent contains the element) |
+| Implement / Verify | satisfies / verifies |
+| Derive, Refine, Relate, Confirm | relates to |
+
+**Scope** (manager): *structure* — the model, subsystems, components, charts and model references, plus every element
+that has a requirement link (default); *linked* — the model and the linked elements only; *all* — every block, port,
+state and transition. A link names an **Ariadne item** when the requirement's custom ID is the item's key (requirements
+taken over from Ariadne's ReqIF export keep it there), when its summary starts with the key, or when the link is a URL
+to the item; the key must exist in the project — `CC-002` written in Simulink stays a Simulink requirement. Other
+requirements of a linked requirement set become requirements in Ariadne, identified per branch by set and SID. Links to
+requirements that are neither are reported, not guessed.
+
+**Model lines** (manager, Connectors → MATLAB/Simulink → *Model lines and settings*): a model line is one model file on
+one branch of a repository connected on the Code page — `models/cruise_control.slx` on `main`, the same file on
+`release/2.0`. A sync (contributor, *Synchronise…*, dry run first) reads the model, its link set and its requirement sets
+**at the commit the branch points to**; *Fetch the repository first* fetches before the preview, the import then applies
+the commit the preview showed. Each element becomes a surrogate item; its identity is line + SID
+(`cruise_control:7`, inside charts `cruise_control:5:3`), so renaming or moving a block keeps the item.
+
+- **Version-aware.** Every surrogate version carries the change note `Simulink import (<path> @ <branch> <commit>)`.
+  Its external reference (item → Development) records the commit it was read at and the commit its content last
+  changed in, and its link opens the model file at that commit (on the provider's web page or the Code page) — never at
+  a moving branch head. Each branch is a line of its own with its own surrogates and links; a feature branch does not
+  touch the surrogates of `main`.
+- **Document branches.** A line can be paired with a document branch of Ariadne (Branches): keys in the model then
+  resolve to the branch copies of the requirements, so a variant model traces to the variant's requirements.
+- **Protected states** (manager): surrogates in one of the chosen workflow states (for example *Frozen* or *Released*)
+  are not updated, get no new links and lose none, and are never deleted; the preview counts them as *protected*.
+- **Links follow the model.** A link that came from the model and is no longer in it is removed; links made in Ariadne
+  stay. Items of elements that left the model are marked *not in the model*; with *cleanup* (per project, or per run)
+  they are deleted — except protected, frozen and released ones.
+- **Open in Simulink.** The Development tab of a surrogate shows the element, branch, commit and release, and a link with
+  MATLAB's own navigation URL (`http://127.0.0.1:31415/matlab/feval/rmiobjnavigate?…`, the embedded web server of a
+  MATLAB running on the same computer, as `slreq.getExternalURL` builds it): it opens and highlights the element when the
+  model is on the MATLAB path.
+
+**Upload.** Models outside Git are uploaded instead: one `.slx` with its link set and requirement sets; identity is
+the model name, so an upload of the next version updates the same items.
+
+**REST API** (for CI jobs and MATLAB scripts alike, with a personal access token):
+
+| Call | Role | What it does |
+|---|---|---|
+| `GET /projects/{p}/connectors/simulink/settings` | viewer | Lines with their last sync, scope, protected states, cleanup, mapping, the kinds and states to choose from |
+| `PUT /projects/{p}/connectors/simulink/settings` | manager | The whole configuration, validated as a whole |
+| `POST /projects/{p}/connectors/simulink/lines/{line}/sync` | contributor | `{"dry_run": true, "fetch": false, "cleanup": null, "mapping": {}}` — the result names branch, commit and release |
+| `POST /projects/{p}/connectors/simulink/import` | contributor | Multipart `files` (one `.slx`, optional `.slmx`/`.slreqx`), `dry_run`, `cleanup`, `mapping` |
+| `GET /projects/{p}/connectors/simulink/elements?sid=cruise_control:7&branch=main` | viewer | The surrogate items of an element per branch: key, state, commit read, commit changed, *Open in Simulink* URL |
+
+A pipeline after a merge into `main`: `POST …/lines/{line}/sync` with `{"dry_run": false, "fetch": true}`. A MATLAB
+script that shows the Ariadne item of the selected block: `webread` on `…/elements?sid=` with the model name and
+`Simulink.ID.getSID(gcb)`.
+
+Not included: writing links or requirements back into the model (Ariadne requirements reach Simulink through the ReqIF
+export, which the Requirements Toolbox imports), Simulink Test result files (`.mldatx` — CI results come through the
+JUnit/xUnit import), links stored inside the model file, links from the internals of a Requirements Table, and
+copying links made in Ariadne to the surrogates of a new branch line.
+
+## 17.6 Common rules
 
 - Imports need the contributor role, configuration (repositories, SysML server) the manager role; exports are
   available to every member.

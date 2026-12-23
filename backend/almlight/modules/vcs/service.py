@@ -468,6 +468,11 @@ def _ready(repo: Repository) -> Path:
     return path
 
 
+def ready_mirror(repo: Repository) -> Path:
+    """The local mirror of a repository, for readers outside this module (connectors reading model files)."""
+    return _ready(repo)
+
+
 def list_commits(db: Session, repo: Repository, *, q: str | None = None, ref: str | None = None,
                  path: str | None = None, item: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
     stmt = select(RepoCommit).where(RepoCommit.repository_id == repo.id)

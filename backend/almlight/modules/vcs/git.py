@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -66,9 +67,10 @@ def _env(auth: Auth | None, allow_file: bool) -> dict[str, str]:
 
 
 def run(args: list[str], *, cwd: Path | None = None, auth: Auth | None = None, allow_file: bool = False,
-        stdin: bytes | None = None, timeout: int | None = None) -> bytes:
+        stdin: bytes | None = None, timeout: int | None = None, env: dict[str, str] | None = None) -> bytes:
     try:
-        proc = subprocess.run(["git", *args], cwd=cwd, env=_env(auth, allow_file), input=stdin, capture_output=True,
+        proc = subprocess.run(["git", *args], cwd=cwd, env={**_env(auth, allow_file), **(env or {})}, input=stdin,
+                              capture_output=True,
                               timeout=timeout or get_settings().git_timeout_seconds, check=False)
     except subprocess.TimeoutExpired:
         raise GitError("git timed out") from None
@@ -260,6 +262,43 @@ def blob(path: Path, sha: str, file: str) -> tuple[bytes, int]:
         raise ValidationFailed(f"'{file}' does not exist in this revision") from None
     data = run(["cat-file", "blob", spec], cwd=path) if size <= MAX_BLOB_BYTES * 5 else b""
     return data, size
+
+
+def read_file(path: Path, sha: str, file: str, limit: int) -> bytes | None:
+    """The bytes of a file at a commit, or None when the file does not exist there. Larger than ``limit`` is
+    refused (model files can be big, but not unbounded)."""
+    file = _clean_path(file)
+    spec = f"{sha}:{file}"
+    try:
+        size = int(run(["cat-file", "-s", spec], cwd=path).decode().strip())
+    except (GitError, ValueError):
+        return None
+    if size > limit:
+        raise ValidationFailed(f"'{file}' is larger than {limit // 1_000_000} MB")
+    return run(["cat-file", "blob", spec], cwd=path)
+
+
+def list_files(path: Path, sha: str) -> list[str]:
+    """Every file path of a commit (recursive)."""
+    out = run(["ls-tree", "-r", "--name-only", "-z", sha], cwd=path)
+    return [p for p in out.decode("utf-8", "replace").split("\0") if p]
+
+
+def commit_file(path: Path, parent: str, file: str, data: bytes, message: str, author: tuple[str, str]) -> str:
+    """A commit on top of ``parent`` that writes ``data`` to ``file`` — made in the bare mirror with a temporary
+    index (nothing checked out, no hooks); returns its SHA. Nothing points to it until it is pushed."""
+    file = _clean_path(file)
+    name, email = author
+    who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name,
+           "GIT_COMMITTER_EMAIL": email}
+    blob_sha = run(["hash-object", "-w", "--stdin"], cwd=path, stdin=data).decode().strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**who, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        run(["read-tree", parent], cwd=path, env=env)
+        run(["update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{file}"], cwd=path, env=env)
+        tree_sha = run(["write-tree"], cwd=path, env=env).decode().strip()
+        return run(["commit-tree", tree_sha, "-p", parent, "-F", "-"], cwd=path, env=env,
+                   stdin=message.encode()).decode().strip()
 
 
 def push_branch(path: Path, url: str, auth: Auth | None, local: bool, sha: str, name: str) -> None:

@@ -262,6 +262,26 @@ def blob(path: Path, sha: str, file: str) -> tuple[bytes, int]:
     return data, size
 
 
+def read_file(path: Path, sha: str, file: str, limit: int) -> bytes | None:
+    """The bytes of a file at a commit, or None when the file does not exist there. Larger than ``limit`` is
+    refused (model files can be big, but not unbounded)."""
+    file = _clean_path(file)
+    spec = f"{sha}:{file}"
+    try:
+        size = int(run(["cat-file", "-s", spec], cwd=path).decode().strip())
+    except (GitError, ValueError):
+        return None
+    if size > limit:
+        raise ValidationFailed(f"'{file}' is larger than {limit // 1_000_000} MB")
+    return run(["cat-file", "blob", spec], cwd=path)
+
+
+def list_files(path: Path, sha: str) -> list[str]:
+    """Every file path of a commit (recursive)."""
+    out = run(["ls-tree", "-r", "--name-only", "-z", sha], cwd=path)
+    return [p for p in out.decode("utf-8", "replace").split("\0") if p]
+
+
 def push_branch(path: Path, url: str, auth: Auth | None, local: bool, sha: str, name: str) -> None:
     try:
         run(["check-ref-format", "--branch", name])

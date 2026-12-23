@@ -31,13 +31,13 @@ from almlight.modules.identity.models import User
 from almlight.modules.integrations.models import ExternalRef
 from almlight.modules.io.reqif_import import _field_value
 from almlight.modules.items import service as items_svc
-from almlight.modules.items.lifecycle import is_frozen
+from almlight.modules.items.lifecycle import is_frozen, state_def
 from almlight.modules.items.models import Item
 from almlight.modules.links import service as links_svc
 from almlight.modules.links.models import Link
 from almlight.modules.projects.models import Project
 
-LABELS = {"ea": "Enterprise Architect", "medini": "medini analyze", "sysml": "SysML v2"}
+LABELS = {"ea": "Enterprise Architect", "medini": "medini analyze", "sysml": "SysML v2", "simulink": "Simulink"}
 
 
 def _target_fields(project: Project, type_key: str) -> dict[str, str]:
@@ -88,7 +88,13 @@ def analyse(project: Project, model: ExtModel, suggestion: Suggestion, mapping: 
 
 def run_import(db: Session, project: Project, actor: User, model: ExtModel, suggestion: Suggestion, *,
                mapping: dict[str, Any] | None = None, dry_run: bool = True,
-               own_id: Callable[[uuid.UUID], str] | None = None) -> dict[str, Any]:
+               own_id: Callable[[uuid.UUID], str] | None = None, protected: frozenset[str] = frozenset(),
+               finish: Callable[[dict[str, Item], dict[str, int], list[str], set[uuid.UUID]], None] | None = None,
+               ) -> dict[str, Any]:
+    """Map and import ``model``. Items in a ``protected`` workflow state are neither updated nor given new links
+    (reported instead). ``finish`` runs inside the same savepoint after the links — with the imported items by
+    source id, the counters, the warnings and the ids of the protected items — so its changes are part of the
+    preview and of the rollback."""
     mapping = mapping or {}
     analysis = analyse(project, model, suggestion, mapping)
     type_of = {t["kind"]: t["mapped"] for t in analysis["types"]}
@@ -112,9 +118,12 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
 
     actions = {"created": 0, "updated": 0, "unchanged": 0, "conflicts": 0, "frozen": 0, "skipped": 0, "links": 0,
                "matched": 0}
+    if protected:
+        actions["protected"] = 0
     warnings: list[str] = [*model.warnings, *match_warnings]
     errors: list[str] = []
     item_of: dict[str, Item] = {}
+    protected_ids: set[uuid.UUID] = set()
     savepoint = db.begin_nested()
     try:
         for obj in model.objects:
@@ -125,9 +134,11 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
             try:
                 if (match := matches.get(obj.ext_id)) is not None:
                     item = _adopt(db, project, actor, match, model.system, actions, warnings)
+                    if item.state in protected:
+                        protected_ids.add(item.id)  # linked to its element, but keeps its links as they are
                 else:
                     item = _upsert(db, project, actor, obj, type_key, existing.get(obj.ext_id), model.system, note,
-                                   actions, warnings, doc)
+                                   actions, warnings, doc, protected, protected_ids)
                 if item is not None:
                     item_of[obj.ext_id] = item
             except DomainError as exc:
@@ -144,6 +155,8 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
                 continue
             if direction == "reverse":
                 s, t = t, s
+            if s.id in protected_ids:
+                continue  # a protected item keeps its links as they are
             if s.id == t.id or db.execute(select(Link.id).where(Link.type_key == link_type, Link.source_id == s.id,
                                                                  Link.target_id == t.id,
                                                                  Link.deleted_at.is_(None))).scalar():
@@ -153,6 +166,8 @@ def run_import(db: Session, project: Project, actor: User, model: ExtModel, sugg
                 actions["links"] += 1
             except DomainError as exc:
                 warnings.append(f"{rel.kind} {s.key} → {t.key} not imported: {exc.message}")
+        if finish is not None:
+            finish(item_of, actions, warnings, protected_ids)
         applied = not dry_run and not errors
         if applied:
             audit.record(db, actor=actor, action="connector.imported", entity_type="project", entity_id=project.id,
@@ -377,7 +392,8 @@ def _end(db: Session, project: Project, ref: str, item_of: dict[str, Item],
 
 def _upsert(db: Session, project: Project, actor: User, obj: ExtObject, type_key: str,
             known: tuple[uuid.UUID, ExternalRef | None] | None, system: str, note: str, actions: dict[str, int],
-            warnings: list[str], doc: Item | None) -> Item | None:
+            warnings: list[str], doc: Item | None, protected: frozenset[str] = frozenset(),
+            protected_ids: set[uuid.UUID] | None = None) -> Item | None:
     target = project.model.item_type(type_key)
     plan = _target_fields(project, type_key)
     fields = {}
@@ -396,10 +412,18 @@ def _upsert(db: Session, project: Project, actor: User, obj: ExtObject, type_key
             warnings.append(f"{obj.name[:60]}: the item it was imported into has been deleted — skipped")
             actions["skipped"] += 1
             return None
+        is_protected = item.state in protected
+        if is_protected and protected_ids is not None:
+            protected_ids.add(item.id)
         if ref is not None and ref.data.get("hash") == digest:
             if ref.url != obj.url:  # the address is not part of the change hash: a new link template still arrives
                 ref.url = obj.url
             actions["unchanged"] += 1
+            return item
+        if is_protected:
+            actions["protected"] += 1
+            label = s.label if (s := state_def(project, item)) else item.state
+            warnings.append(f"{item.key} is in the protected state '{label}' — not updated")
             return item
         if ref is not None and ref.data.get("version") not in (None, item.version_no):
             actions["conflicts"] += 1
@@ -433,6 +457,7 @@ def _remember(db: Session, project: Project, actor: User, item: Item, system: st
         ref = db.execute(select(ExternalRef).where(ExternalRef.item_id == item.id, ExternalRef.system == system,
                                                    ExternalRef.kind == "element",
                                                    ExternalRef.external_id == obj.ext_id)).scalar_one_or_none()
+    data = {**obj.ref_data, **data}
     if ref is None:
         db.add(ExternalRef(project_id=project.id, item_id=item.id, system=system, kind="element",
                            external_id=obj.ext_id[:255], url=obj.url, title=obj.name[:500], status=None, data=data,

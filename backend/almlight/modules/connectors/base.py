@@ -27,6 +27,7 @@ class ExtObject:
     url: str | None = None
     html: bool = False
     match_id: str | None = None                 # human id in the source (requirement id); finds an existing item
+    ref_data: dict[str, Any] = field(default_factory=dict)   # kept with the external reference, not compared
 
     def digest(self) -> str:
         raw = json.dumps([self.kind, self.name, self.text, self.fields], sort_keys=True, default=str)
@@ -74,6 +75,10 @@ CATALOGUE: list[dict[str, Any]] = [
      "directions": ["import"], "formats": ["SysML v2 REST API"],
      "description": "Requirement, part, action, interface and verification definitions and usages with satisfy "
                     "relations from a SysML v2 server."},
+    {"key": "simulink", "name": "MATLAB/Simulink", "vendor": "MathWorks (R2026a, R2026b)", "kind": "server",
+     "directions": ["import"], "formats": [".slx", ".slmx", ".slreqx", "Git"],
+     "description": "Simulink models, System Composer architectures and Stateflow charts as surrogate items with "
+                    "their Requirements Toolbox links, synchronised per branch from a connected repository."},
     {"key": "reqif", "name": "ReqIF (DOORS, Polarion, codebeamer, …)", "vendor": "OMG standard", "kind": "file",
      "directions": ["import", "export"], "formats": [".reqif", ".reqifz"], "page": "settings",
      "description": "Requirements interchange with mapping wizard (Settings → Import / Export)."},

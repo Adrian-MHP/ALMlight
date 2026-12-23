@@ -2125,4 +2125,52 @@ export const de: Record<string, string> = {
   "{n} run(s) refused": "{n} Lauf/Läufe abgelehnt",
   "{n} test case(s) to add": "{n} Testfall/-fälle hinzuzufügen",
   "… and {n} more": "… und {n} weitere",
+  // MATLAB/Simulink connector: model lines, sync, upload, settings, surrogates on the item
+  ", {links_removed} links removed": ", {links_removed} Links entfernt",
+  ", {protected} protected": ", {protected} geschützt",
+  ", {removed} no longer in the model": ", {removed} nicht mehr im Modell",
+  "A model line is one model file on one branch: each branch gets surrogates and links of its own. Pair a line with a document branch to link to the branch copies of the requirements.":
+    "Eine Modelllinie ist eine Modelldatei auf einem Branch: Jeder Branch erhält eigene Stellvertreter und Links. Koppeln Sie eine Linie mit einem Dokument-Branch, um auf die Branch-Kopien der Anforderungen zu verlinken.",
+  "Add model line": "Modelllinie hinzufügen",
+  "All: every block, port, state and transition": "Alles: jeder Block, Port, Zustand und Übergang",
+  "Branch": "Branch",
+  "Commit {commit} on {branch} · MATLAB {release}": "Commit {commit} auf {branch} · MATLAB {release}",
+  "Connect the repository on the Code page first.": "Verbinden Sie zuerst das Repository auf der Code-Seite.",
+  "Default: {type}": "Standard: {type}",
+  "Delete the items of elements that left the model (protected, frozen and released items are kept)":
+    "Objekte von Elementen löschen, die nicht mehr im Modell sind (geschützte, eingefrorene und freigegebene Objekte bleiben erhalten)",
+  "Document branch": "Dokument-Branch",
+  "Fetch the repository first (otherwise the branch as last fetched)": "Repository zuerst abrufen (sonst der Branch-Stand des letzten Abrufs)",
+  "Import a Simulink model": "Simulink-Modell importieren",
+  "Last sync {at}: commit {commit} ({release}), {created} new, {updated} updated": "Letzter Abgleich {at}: Commit {commit} ({release}), {created} neu, {updated} aktualisiert",
+  "Link: {kind}": "Link: {kind}",
+  "Linked: the model and the elements with requirement links only": "Verlinkt: nur das Modell und die Elemente mit Anforderungslinks",
+  "Mapping": "Zuordnung",
+  "MathWorks · R2026a and R2026b": "MathWorks · R2026a und R2026b",
+  "Model file": "Modelldatei",
+  "Model lines": "Modelllinien",
+  "Model lines and settings…": "Modelllinien und Einstellungen …",
+  "No model lines yet.": "Noch keine Modelllinien.",
+  "One model (.slx, saved by MATLAB R2026a or R2026b) with its link set (~mdl.slmx) and the requirement sets it links to (.slreqx).":
+    "Ein Modell (.slx, gespeichert mit MATLAB R2026a oder R2026b) mit seinem Link-Set (~mdl.slmx) und den Anforderungssets, auf die es verlinkt (.slreqx).",
+  "Open in Simulink": "In Simulink öffnen",
+  "Opens the element in a MATLAB running on this computer (the model must be on the MATLAB path)":
+    "Öffnet das Element in einem MATLAB, das auf diesem Rechner läuft (das Modell muss im MATLAB-Pfad liegen)",
+  "Protected states": "Geschützte Status",
+  "Simulink connector": "Simulink-Konnektor",
+  "Simulink settings saved": "Simulink-Einstellungen gespeichert",
+  "Structure: subsystems, components, charts and model references, plus every element with a requirement link":
+    "Struktur: Subsysteme, Komponenten, Charts und Modellreferenzen sowie jedes Element mit Anforderungslink",
+  "Subsystems, components, charts and the blocks linked to requirements become surrogate items per model line — a model file on a branch — with the Implement and Verify links of the Requirements Toolbox. Every surrogate names the commit it was read at.":
+    "Subsysteme, Komponenten, Charts und die mit Anforderungen verlinkten Blöcke werden je Modelllinie – eine Modelldatei auf einem Branch – zu Stellvertreter-Objekten, mit den Implement- und Verify-Links der Requirements Toolbox. Jeder Stellvertreter nennt den Commit, aus dem er gelesen wurde.",
+  "Surrogates in these workflow states are not updated, re-linked or deleted by a sync.":
+    "Stellvertreter in diesen Workflow-Status werden beim Abgleich weder aktualisiert noch neu verlinkt noch gelöscht.",
+  "Synchronise model line {name}": "Modelllinie {name} abgleichen",
+  "Synchronise…": "Abgleichen …",
+  "Upload model…": "Modell hochladen …",
+  "changed in {commit}": "geändert in {commit}",
+  "default branch": "Standard-Branch",
+  "document branch {name}": "Dokument-Branch {name}",
+  "not in the model": "nicht im Modell",
+  "read at {commit}": "gelesen bei {commit}",
 };

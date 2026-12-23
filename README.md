@@ -113,7 +113,9 @@ ALMlight.)*
   commits, diffs, files and branches; GitHub pull requests; a branch per item in one click.
 - **Connectors**: Enterprise Architect (import `.qea`/XMI with mapping and GUID identity, export EA XMI, write back
   into the `.qea`), medini analyze (HARA with ISO 26262 ASIL and FMEA both ways, safety requirements via ReqIF) and
-  SysML v2 servers (SysON, Cameo) — every import previewed, repeatable, conflicts reported instead of overwritten; a
+  SysML v2 servers (SysON, Cameo), and MATLAB/Simulink R2026a/R2026b (models, System Composer architectures and
+  Stateflow synchronised per branch from Git at a commit, with the Requirements Toolbox links, protected workflow
+  states and a REST API) — every import previewed, repeatable, conflicts reported instead of overwritten; a
   SysML import links to a requirement the project already has instead of duplicating it, and reads paged servers
   within a size and time budget.
 - **AI assistant**: a chat inside the project that answers from its data — which requirements have no test case,
@@ -269,7 +271,7 @@ calculator.
 | [Feature catalogue](docs/13-feature-catalogue.md) | Ariadne compared with Polarion/Teamcenter capability areas |
 | [Beta test report](docs/14-beta-test-report.md) | Method, findings and fixes, permission matrix, load test |
 | [Languages](docs/16-languages.md) | German and English interface, translated models, server texts |
-| [Code and connectors](docs/17-code-and-connectors.md) | Git repositories, linked revisions, Enterprise Architect, medini analyze, SysML v2 |
+| [Code and connectors](docs/17-code-and-connectors.md) | Git repositories, linked revisions, Enterprise Architect, medini analyze, SysML v2, MATLAB/Simulink |
 | [Azure Container Apps](docs/18-azure-container-apps.md) | Running Ariadne in an Azure resource group with company sign-in |
 | [AI assistant](docs/19-ai-assistant.md) | What the assistant can do, how changes are confirmed, permissions, configuration |
 | [Architecture diagrams](docs/20-architecture-diagrams.md) | Modelling in Ariadne compared with EA, Cameo and ArchiMate; diagrams as views over the model |
@@ -301,7 +303,18 @@ docker compose -f compose.test.yaml down
 
 ## Status
 
-Version 0.14.0: **the SysML v2 connector recognises what the project already has and reads paged servers safely** — an
+Version 0.14.0: **a MATLAB/Simulink connector** with the scope of Polarion's (R26.12) — models saved by MATLAB R2026a
+or R2026b, System Composer architectures, Stateflow charts and test harnesses become surrogate items, linked to the
+requirements they implement or verify through the Requirements Toolbox link sets. A manager configures *model lines*
+(a `.slx` file on a branch of a connected repository), the scope, the mapping and the **protected workflow states**
+per project; a sync reads the line at the commit its branch points to, so every surrogate version names path, branch
+and commit, its link opens the model at the commit it last changed in, and each branch keeps surrogates and links of
+its own (optionally paired with a document branch). Links removed in Simulink are removed here, links made in Ariadne
+stay; elements that left the model are marked, or deleted with the cleanup option. A REST API serves CI jobs and MATLAB
+scripts (sync, element look-up), and the item shows MATLAB's own *Open in Simulink* link. No MATLAB on the server, no
+plug-in in MATLAB ([guide](docs/17-code-and-connectors.md#175-matlabsimulink),
+[ADR-0044](docs/adr/0044-simulink-connector-model-lines-and-version-aware-surrogates.md), samples in
+`samples/simulink/`). No database migration. Also in 0.14.0: **the SysML v2 connector recognises what the project already has and reads paged servers safely** — an
 import links an element to an existing requirement (found by its requirement id in the ID field or the ReqIF
 identifier) instead of creating a second item, but only when the match is unambiguous, the item has the mapped type
 and **its text agrees** with the element's; otherwise the preview warns and the element becomes a new item, and an

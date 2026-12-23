@@ -415,6 +415,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/ea
 curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/ea/export.xmi?ql=type:system_requirement" -o ea.xmi
 # medini analyze HARA
 curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/medini/import" -F kind=hara -F file=@hara.xlsx -F dry_run=false
+# MATLAB/Simulink: sync a model line after a merge (fetch first, apply), then find the item of a block
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$ALM/projects/DEMO/connectors/simulink/lines/$LINE/sync" -d '{"dry_run": false, "fetch": true}'
+curl -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/simulink/elements?sid=cruise_control:7&branch=main"
 ```
 
 | Area | Endpoints |
@@ -427,6 +431,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" "$ALM/projects/DEMO/connectors/me
 | Enterprise Architect | `POST /projects/{k}/connectors/ea/import` (multipart `file`, `dry_run` default true, `mapping` JSON: `types`, `relations` — link key or `key:reverse` —, `document`), `GET …/ea/export.xmi` (item list filter), `POST …/ea/writeback` (`file`, `package` GUID, `ql`) → `.qea`, header `X-Ariadne-Counts` |
 | medini analyze | `POST /projects/{k}/connectors/medini/import` (`file`, `kind` = `hara`/`fmea`, `dry_run`, `mapping`), `GET …/medini/hara.xlsx`, `GET …/medini/fmea.xlsx` |
 | SysML v2 | `GET`/`PUT /projects/{k}/connectors/sysml/settings` (`base_url`, `project_id`, `token`, `link_template`; manager — returns the server's projects; a stored token is not reused for another `base_url`), `POST …/sysml/import` (`mapping` incl. `match`, `dry_run`, `refresh`; the answer lists `matches`: existing items that would be linked instead of created) |
+| MATLAB/Simulink | `GET`/`PUT /projects/{k}/connectors/simulink/settings` (`lines` — `name`, `repository_id`, `path` of the `.slx`, `branch`, `document_branch_id` —, `scope` = `structure`/`linked`/`all`, `protected_states`, `cleanup`, `mapping`; manager), `POST …/simulink/lines/{line}/sync` (`dry_run` default true, `fetch`, `cleanup`, `mapping`; result with `branch`, `commit`, `release`, `unresolved`, summary incl. `protected`, `removed`, `links_removed`), `POST …/simulink/import` (multipart `files`: one `.slx`, optional `.slmx`/`.slreqx`; `dry_run`, `cleanup`, `mapping`), `GET …/simulink/elements?sid=model:SID&branch=` (surrogates per branch) — [17.5](17-code-and-connectors.md#175-matlabsimulink) |
 
 All upload imports preview by default when `dry_run` is omitted (since 0.8 also for the CSV, ReqIF and Word
 round-trip imports — see the beta report). The exceptions are the two CI result imports, which create a run at once

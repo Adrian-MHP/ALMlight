@@ -32,7 +32,7 @@ release of those products.
 | Collaboration & notifications | Polarion / Active Workspace | ● |
 | Reporting & dashboards | Polarion LiveReports / Teamcenter reporting | ● |
 | Search & saved queries | both | ● query language, saved views with columns |
-| Integration & identity | both | ● REST, webhooks, ReqIF, OIDC, Git, Enterprise Architect, medini analyze, SysML v2 (OSLC, Jira ○) |
+| Integration & identity | both | ● REST, webhooks, ReqIF, OIDC, Git, Enterprise Architect, medini analyze, SysML v2, MATLAB/Simulink (OSLC, Jira ○) |
 | Code / version control | Polarion Git integration | ● linked revisions, repository browser, branches per item |
 | Localisation | both | ● English and German (interface, model labels, server messages, e-mails, exports) |
 | Scale-out & multi-site | Teamcenter | — single site, one app process |
@@ -204,6 +204,7 @@ release of those products.
 | Enterprise Architect connector | Polarion connector for EA (partner products) | ● | Import .qea/XMI with mapping and GUID identity, export EA XMI, write-back into .qea |
 | medini analyze connector | medini–Polarion integration | ● | HARA and FMEA (Excel/CSV) both ways, safety requirements via ReqIF |
 | SysML v2 API connector | Cameo/SysML v2 integrations | ● | Requirements, parts, actions, interfaces with satisfy relations, read page by page; links to existing items instead of duplicating (preview first); tested over HTTP against a stub and a recording of SysON, not against a real Cameo; read-only |
+| MATLAB/Simulink connector | Polarion Simulink connector (R26.12: R2026a/R2026b, REST API, version-aware links into branched models, per-project configuration, protected statuses skipped) | ● | Models, System Composer architectures, Stateflow; Requirements Toolbox links; a model line per branch synchronised from Git at a commit, document-branch pairing, protected workflow states, cleanup, element look-up API, "Open in Simulink"; no MATLAB plug-in, no write-back into the model |
 | CSV/Excel import/export, project archives | both | ● | Dry run, all-or-nothing |
 | Single sign-on | both | ● | OpenID Connect (Entra ID, Keycloak, Okta); LDAP/SAML via an IdP broker (◐) |
 | OSLC, Jira connectors | Polarion/Teamcenter connectors | ○ | Roadmap (the connector framework makes them parsers/clients only) |

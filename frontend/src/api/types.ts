@@ -1371,15 +1371,35 @@ export interface ConnectorResult {
     relations: { kind: string; count: number; suggested: string | null; mapped: string | null }[];
     objects: number; packages: { id: string; name: string; path: string }[];
   };
-  summary: { created: number; updated: number; unchanged: number; conflicts: number; frozen: number; skipped: number; links: number; matched: number };
+  summary: {
+    created: number; updated: number; unchanged: number; conflicts: number; frozen: number; skipped: number; links: number;
+    matched: number;                                                // linked to items the project had already (ADR-0043)
+    protected?: number; removed?: number; links_removed?: number;   // Simulink: protected states, left the model, links dropped
+  };
   /** Items the project has already, recognised by the id of the source element: linked instead of created again. */
   matches: ConnectorMatch[];
   warnings: string[]; errors: string[];
+  // Simulink: the model line and the commit it was read at, link targets nothing here knows
+  line?: { id: string; name: string; path: string }; branch?: string; commit?: string | null; release?: string | null;
+  unresolved?: string[]; cleanup?: boolean;
 }
 export interface ConnectorMatch { element: string; name: string; id: string | null; item: string; title: string; by: string; differs: boolean }
 export interface SysmlSettings {
   configured: boolean; base_url?: string; project_id?: string | null; project_name?: string | null; has_token?: boolean;
   link_template?: string | null; default_link?: string;
+}
+/** A model file on a branch of a connected repository, synchronised into surrogate items (docs/17). */
+export interface SimulinkLine {
+  id: string; name: string; repository_id: string; repository: string | null; path: string; branch: string | null;
+  document_branch_id: string | null; document_branch: string | null;
+  last?: { commit: string; branch: string; release: string | null; at: string; by: string; created: number; updated: number;
+    unchanged: number; removed: number; links: number };
+}
+export interface SimulinkSettings {
+  configured: boolean; lines: SimulinkLine[]; scope: "structure" | "linked" | "all"; protected_states: string[]; cleanup: boolean;
+  mapping: { types: Record<string, string>; relations: Record<string, string> };
+  suggestion: { types: Record<string, string | null>; relations: Record<string, string | null> };
+  kinds: string[]; link_kinds: string[]; states: { key: string; label: string }[]; releases: string[]; scopes: string[];
 }
 
 // --- function orientation: evidence per configuration, functional chains, the shelf (docs/21) ---
